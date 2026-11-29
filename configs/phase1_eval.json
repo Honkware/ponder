@@ -1,0 +1,75 @@
+{
+  "benchmark_version": "phase1-v1",
+  "cutoff_month": "2026-08",
+  "eval_months": ["2026-09", "2026-10"],
+  "min_ply_move_eval": 8,
+  "min_game_plies": 16,
+  "keep_under_30s": true,
+  "bot_verify_min_elo": 2400,
+  "strata": {
+    "speeds": ["bullet", "blitz", "rapid_10_0", "rapid_15_10", "classical"],
+    "clock_bands": ["comfortable", "moderate", "pressured", "critical"],
+    "think_bands": ["0_1s", "1_2s", "2_4s", "4_7s", "gt_7s"],
+    "elo_edges": [600, 1000, 1200, 1400, 1600, 1800, 2000, 2200, 2400, 2600, 3200],
+    "positions_per_speed_target": 40000,
+    "verified_elite_2600_plus_target": 20000,
+    "resign_terminal_target": 10000
+  },
+  "baselines": {
+    "allie_2_1": {
+      "hf_repo": "yimingzhang/allie-2.1",
+      "modes": ["raw", "calibrated_pikl"]
+    },
+    "maia3_79m": {
+      "hf_repo": "UofTCSSLab/Maia3-79M",
+      "modes": ["raw", "calibrated_dial_temp"]
+    },
+    "temporal_79m": {
+      "hf_repo": "holymolyyy/temporal-chess-model",
+      "checkpoint": "marvin_79m_cond_1650k"
+    },
+    "temporal_23m": {
+      "hf_repo": "holymolyyy/temporal-chess-model",
+      "checkpoint": "marvin_23m_cond_1700k"
+    },
+    "otter": {
+      "hf_repo": "peargentlabs/otter-chess",
+      "formats": ["rapid_10_0", "rapid_15_10", "rapid_other"]
+    },
+    "dsc_150m": {
+      "hf_repo": "ChessDS/DSC-150M",
+      "formats": ["classical", "verified_elite_2600_plus"]
+    },
+    "matilda": {
+      "repo": "GarryChess/matilda-uci",
+      "formats": ["verified_elite_2600_plus"]
+    }
+  },
+  "gauntlet": {
+    "engine": "stockfish_19",
+    "nodes_per_move": 30000,
+    "rungs": [
+      {"name": "sk0_r50", "skill": 0, "random_prob": 0.50},
+      {"name": "sk0_r30", "skill": 0, "random_prob": 0.30},
+      {"name": "sk0_r15", "skill": 0, "random_prob": 0.15},
+      {"name": "sk0_r07", "skill": 0, "random_prob": 0.07},
+      {"name": "sk0", "skill": 0, "random_prob": 0.00},
+      {"name": "elo_1320", "uci_elo": 1320},
+      {"name": "elo_1500", "uci_elo": 1500},
+      {"name": "elo_1700", "uci_elo": 1700},
+      {"name": "elo_1900", "uci_elo": 1900},
+      {"name": "elo_2100", "uci_elo": 2100},
+      {"name": "elo_2300", "uci_elo": 2300},
+      {"name": "elo_2500", "uci_elo": 2500},
+      {"name": "elo_2700", "uci_elo": 2700},
+      {"name": "elo_2900", "uci_elo": 2900}
+    ],
+    "time_controls": [
+      {"name": "blitz_3_2", "base": 180, "inc": 2},
+      {"name": "rapid_10_0", "base": 600, "inc": 0},
+      {"name": "rapid_15_10", "base": 900, "inc": 10}
+    ],
+    "models": ["allie_2_1", "maia3_79m", "temporal_79m"]
+  },
+  "colab_budget_cu_cap": 50
+}
