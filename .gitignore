@@ -4,8 +4,8 @@ __pycache__/
 .venv/
 .pytest_cache/
 target/
-data/
-runs/
+/data/
+/runs/
 *.pgn
 *.pgn.zst
 *.jsonl.gz
