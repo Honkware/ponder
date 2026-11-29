@@ -364,6 +364,7 @@ def extract_position(game: GameRecord, ply: int, *, terminal_resign: bool = Fals
 @dataclass(slots=True, frozen=True)
 class Prediction:
     move_probs: dict[str, float]
+    # (win, draw, loss) probabilities from side to move's perspective.
     wdl: tuple[float, float, float] | None = None
     think_s: float | None = None
     resign_prob: float | None = None
