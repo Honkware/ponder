@@ -253,12 +253,34 @@ def scan_pgn_games(
                 proc.wait()
 
 
+def _extract_move_worker(item: tuple[GameRecord, int]) -> EvalPosition:
+    game, ply = item
+    return extract_position(game, ply=ply, terminal_resign=False)
+
+
+def _extract_resign_worker(game: GameRecord) -> tuple[str, bytes, EvalPosition] | None:
+    is_resign, board = is_resignation_terminal(game)
+    if not is_resign or board is None:
+        return None
+    pos = extract_position(game, ply=len(game.moves), terminal_resign=True)
+    return speed_bucket(game.tc_base, game.tc_inc), b"", pos
+
+
+def _maybe_resignation_candidate(game: GameRecord) -> bool:
+    if game.termination != "normal" or game.result not in ("1-0", "0-1"):
+        return False
+    return outcome_for_mover(game.result, len(game.moves) % 2 == 0) == -1
+
+
 def extract_balanced_positions(
     games: Iterable[GameRecord],
     config: dict,
     *,
     seed: int = 42,
+    workers: int | None = None,
 ) -> list[EvalPosition]:
+    from concurrent.futures import ProcessPoolExecutor
+
     min_ply = int(config.get("min_ply_move_eval", 8))
     min_game_plies = int(config.get("min_game_plies", 16))
     strata = config.get("strata", {})
@@ -267,41 +289,69 @@ def extract_balanced_positions(
     elite_target = int(strata.get("verified_elite_2600_plus_target", 20000))
     resign_target = int(strata.get("resign_terminal_target", 10000))
 
-    regular_by_speed: dict[str, dict[str, list[tuple[bytes, EvalPosition]]]] = defaultdict(
+    regular_by_speed: dict[str, dict[str, list[tuple[bytes, tuple[GameRecord, int]]]]] = defaultdict(
         lambda: defaultdict(list)
     )
-    elite_by_speed: dict[str, list[tuple[bytes, EvalPosition]]] = defaultdict(list)
-    resign_by_speed: dict[str, list[tuple[bytes, EvalPosition]]] = defaultdict(list)
+    elite_by_speed: dict[str, list[tuple[bytes, tuple[GameRecord, int]]]] = defaultdict(list)
+    resign_candidates_by_speed: dict[str, list[tuple[bytes, GameRecord]]] = defaultdict(list)
 
     for game in games:
         n_moves = len(game.moves)
         if n_moves < min_game_plies or n_moves <= min_ply:
             continue
 
-        # Pick 1 non-opening ply >= min_ply deterministically; never drop <30s or endgame plies.
         rng = random.Random(_det_int(seed, f"{game.game_id}:ply"))
         chosen_ply = rng.randrange(min_ply, n_moves)
-        pos = extract_position(game, ply=chosen_ply, terminal_resign=False)
+        self_elo = game.white_elo if chosen_ply % 2 == 0 else game.black_elo
+        spd = speed_bucket(game.tc_base, game.tc_inc)
 
         rank = _det_rank(seed, f"{game.game_id}:move")
-        if pos.self_elo >= 2600:
-            elite_by_speed[pos.speed].append((rank, pos))
+        if self_elo >= 2600:
+            elite_by_speed[spd].append((rank, (game, chosen_ply)))
         else:
-            e_bin = elo_bin_label(pos.self_elo, elo_edges)
-            regular_by_speed[pos.speed][e_bin].append((rank, pos))
+            e_bin = elo_bin_label(self_elo, elo_edges)
+            regular_by_speed[spd][e_bin].append((rank, (game, chosen_ply)))
 
-        is_resign, _ = is_resignation_terminal(game)
-        if is_resign:
-            resign_pos = extract_position(game, ply=n_moves, terminal_resign=True)
+        if _maybe_resignation_candidate(game):
             resign_rank = _det_rank(seed, f"{game.game_id}:resign")
-            resign_by_speed[speed_bucket(game.tc_base, game.tc_inc)].append((resign_rank, resign_pos))
+            resign_candidates_by_speed[spd].append((resign_rank, game))
+
+    selected_moves: list[tuple[GameRecord, int]] = []
+    for spd in sorted(regular_by_speed):
+        selected_moves.extend(_waterfill_select(regular_by_speed[spd], per_speed_target))
+    selected_moves.extend(_waterfill_select(elite_by_speed, elite_target))
+
+    # Oversample resignation candidates 2x before checkmate filtering so waterfill matches quota.
+    resign_pool = _waterfill_select(resign_candidates_by_speed, resign_target * 2)
+
+    n_workers = workers if workers is not None else min(os.cpu_count() or 1, 8)
+    use_pool = n_workers > 1 and (len(selected_moves) + len(resign_pool)) >= 500
 
     selected: list[EvalPosition] = []
-    for speed in sorted(regular_by_speed):
-        selected.extend(_waterfill_select(regular_by_speed[speed], per_speed_target))
-    selected.extend(_waterfill_select(elite_by_speed, elite_target))
-    selected.extend(_waterfill_select(resign_by_speed, resign_target))
+    resign_verified_by_speed: dict[str, list[tuple[bytes, EvalPosition]]] = defaultdict(list)
 
+    if use_pool:
+        with ProcessPoolExecutor(max_workers=n_workers) as pool:
+            selected.extend(pool.map(_extract_move_worker, selected_moves, chunksize=128))
+            for game, res in zip(
+                resign_pool,
+                pool.map(_extract_resign_worker, resign_pool, chunksize=128),
+                strict=True,
+            ):
+                if res is not None:
+                    spd, _, pos = res
+                    resign_verified_by_speed[spd].append((_det_rank(seed, f"{game.game_id}:resign"), pos))
+    else:
+        for game, chosen_ply in selected_moves:
+            selected.append(extract_position(game, ply=chosen_ply, terminal_resign=False))
+        for game in resign_pool:
+            is_resign, _ = is_resignation_terminal(game)
+            if is_resign:
+                pos = extract_position(game, ply=len(game.moves), terminal_resign=True)
+                spd = speed_bucket(game.tc_base, game.tc_inc)
+                resign_verified_by_speed[spd].append((_det_rank(seed, f"{game.game_id}:resign"), pos))
+
+    selected.extend(_waterfill_select(resign_verified_by_speed, resign_target))
     selected.sort(key=lambda p: (p.month, p.speed, p.target_resign, p.game_id, p.ply))
     return selected
 
