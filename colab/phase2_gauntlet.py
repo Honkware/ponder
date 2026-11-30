@@ -37,8 +37,10 @@ from ponder.models.sys2.reranker import PonderSys2Reranker
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Run live clock-aware SF19 gauntlet for System-1 + PonderSys2 (+ HPD).")
-    p.add_argument("--base-model", required=True, choices=available_adapters())
-    p.add_argument("--checkpoint", type=Path, required=True)
+    p.add_argument("--base-model", required=True, choices=[*available_adapters(), "onnx_sys1"])
+    p.add_argument("--base-checkpoint", type=Path, default=None)
+    p.add_argument("--base-onnx", type=Path, default=None)
+    p.add_argument("--checkpoint", type=Path, default=None, help="Optional PonderSys2 reranker checkpoint")
     p.add_argument("--hpd-json", type=Path, default=None)
     p.add_argument("--keep-horizons", default="1,1,1,0", help="4 comma-separated 0/1 flags for (160,1600,16000,60000)")
     p.add_argument("--config", type=Path, default=REPO_ROOT / "configs" / "phase1_eval.json")
@@ -72,24 +74,38 @@ def main(argv: list[str] | None = None) -> int:
         raise ValueError(f"--keep-horizons must have {len(HORIZONS)} flags, got {keep_flags}")
 
     hf_token = read_hf_token()
-    adapter_kwargs: dict[str, Any] = {}
-    if args.base_model.startswith(("allie_", "maia3_", "temporal_", "otter")) and hf_token:
-        adapter_kwargs["token"] = hf_token
-
     reset_peak_vram()
-    base = load_adapter(args.base_model, device=device, **adapter_kwargs)
-    reranker = PonderSys2Reranker.load_checkpoint(args.checkpoint, map_location=device)
+    if args.base_model == "onnx_sys1":
+        if args.base_onnx is None:
+            raise ValueError("--base-onnx is required when --base-model=onnx_sys1")
+        from ponder.export.onnx_quant import OnnxSys1Adapter
+
+        base = OnnxSys1Adapter(args.base_onnx, name=args.label)
+    else:
+        adapter_kwargs: dict[str, Any] = {}
+        if args.base_model.startswith(("allie_", "maia3_", "temporal_", "otter")) and hf_token:
+            adapter_kwargs["token"] = hf_token
+        if args.base_model == "ponder_sys1":
+            if args.base_checkpoint is None:
+                raise ValueError("--base-checkpoint is required when --base-model=ponder_sys1")
+            adapter_kwargs["checkpoint"] = args.base_checkpoint
+        base = load_adapter(args.base_model, device=device, **adapter_kwargs)
+
     hpd = HpdInfoProjector.load_json(args.hpd_json) if args.hpd_json is not None else None
-    adapter = Sys2RerankedAdapter(
-        base,
-        reranker,
-        stockfish_path=sf_path if any(keep_flags) else None,
-        horizons=HORIZONS,
-        keep_horizons=keep_flags,
-        hpd_projector=hpd,
-        device=device,
-        name=args.label,
-    )
+    if args.checkpoint is not None:
+        reranker = PonderSys2Reranker.load_checkpoint(args.checkpoint, map_location=device)
+        adapter: Any = Sys2RerankedAdapter(
+            base,
+            reranker,
+            stockfish_path=sf_path if any(keep_flags) else None,
+            horizons=HORIZONS,
+            keep_horizons=keep_flags,
+            hpd_projector=hpd,
+            device=device,
+            name=args.label,
+        )
+    else:
+        adapter = base
 
     opp_clock = HumanPaceClock()
     pgn_chunks: list[str] = []
@@ -138,7 +154,8 @@ def main(argv: list[str] | None = None) -> int:
                     flush=True,
                 )
     finally:
-        adapter.close()
+        if hasattr(adapter, "close"):
+            adapter.close()
 
     elapsed_s = time.perf_counter() - t0
     args.output_dir.mkdir(parents=True, exist_ok=True)

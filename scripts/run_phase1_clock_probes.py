@@ -110,7 +110,7 @@ def main() -> int:
         if name.startswith(("allie_", "maia3_", "temporal_", "otter")) and hf_token:
             kwargs["token"] = hf_token
         if name == "ponder_sys1" and ckpt_str:
-            kwargs["checkpoint_path"] = Path(ckpt_str)
+            kwargs["checkpoint"] = Path(ckpt_str)
         adapter = load_adapter(name, device=device, **kwargs)
         try:
             pred_orig = adapter.predict_batch(positions)
