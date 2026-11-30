@@ -1,0 +1,201 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import chess
+import numpy as np
+import torch
+
+from ponder.eval.adapters.base import BaseAdapter, normalize_legal_probs
+from ponder.models.sys2.features import (
+    HORIZONS,
+    MAX_CANDIDATES,
+    MultiHorizonStockfish,
+    apply_horizon_mask,
+    extract_candidate_features,
+)
+from ponder.models.sys2.hpd_proj import HpdInfoProjector, build_hpd_features
+from ponder.models.sys2.reranker import PonderSys2Reranker, bounded_think_time
+from ponder.schema import EvalPosition, Prediction, coarse_speed
+
+
+def hpd_elo_band(elo: int) -> str:
+    if elo < 1200:
+        return "under_1200"
+    if elo < 1600:
+        return "1200_1599"
+    if elo < 2000:
+        return "1600_1999"
+    if elo < 2400:
+        return "2000_2399"
+    return "2400_plus"
+
+
+class Sys2RerankedAdapter(BaseAdapter):
+    """Wraps any frozen System-1 BaseAdapter with PonderSys2Reranker, optional MultiHorizonStockfish, and optional HpdInfoProjector."""
+
+    def __init__(
+        self,
+        base_adapter: BaseAdapter,
+        reranker: PonderSys2Reranker,
+        *,
+        stockfish_path: str | Path | None = None,
+        horizons: tuple[int, ...] = HORIZONS,
+        keep_horizons: tuple[bool, bool, bool, bool] = (True, True, True, True),
+        hpd_projector: HpdInfoProjector | None = None,
+        style_vec: np.ndarray | None = None,
+        device: str = "cpu",
+        sf_hash_mb: int = 32,
+        name: str | None = None,
+    ) -> None:
+        self.base_adapter = base_adapter
+        self.reranker = reranker.to(device).eval()
+        self.device = device
+        self.horizons = tuple(horizons)
+        self.keep_horizons = tuple(bool(x) for x in keep_horizons)
+        self.hpd_projector = hpd_projector
+        self.style_vec = None if style_vec is None else np.asarray(style_vec, dtype=np.float32)
+        self.name = name or f"{base_adapter.name}_sys2"
+        self._sf: MultiHorizonStockfish | None = None
+        if stockfish_path is not None and any(self.keep_horizons):
+            max_active = max(
+                h for h, keep in zip(self.horizons, self.keep_horizons, strict=True) if keep
+            )
+            active_horizons = tuple(min(h, max_active) for h in self.horizons)
+            self._sf = MultiHorizonStockfish(
+                stockfish_path,
+                horizons=active_horizons,
+                threads=1,
+                hash_mb=sf_hash_mb,
+                compute_blunder_types=bool(hpd_projector is not None),
+            )
+
+    def close(self) -> None:
+        if self._sf is not None:
+            self._sf.close()
+            self._sf = None
+        if hasattr(self.base_adapter, "close"):
+            self.base_adapter.close()
+
+    def _rerank_one(self, pos: EvalPosition, base_pred: Prediction) -> Prediction:
+        if pos.target_resign or not base_pred.move_probs:
+            return base_pred
+        board = chess.Board(pos.fen)
+        if not any(board.legal_moves):
+            return base_pred
+
+        sf_res = None
+        if self._sf is not None:
+            ordered = sorted(base_pred.move_probs.items(), key=lambda kv: (-kv[1], kv[0]))
+            top_moves = [m for m, _ in ordered[:MAX_CANDIDATES]]
+            sf_res = self._sf.evaluate(board, top_moves)
+
+        ex = extract_candidate_features(pos, base_pred, sf_horizon_evals=sf_res, horizons=self.horizons)
+        cand_feats, ctx_feats = apply_horizon_mask(ex.cand_feats, ex.ctx_feats, self.keep_horizons)
+
+        with torch.no_grad():
+            cf_t = torch.from_numpy(cand_feats[None, :, :]).to(self.device)
+            cm_t = torch.from_numpy(ex.cand_mask[None, :]).to(self.device)
+            pr_t = torch.from_numpy(ex.prior_probs[None, :].astype(np.float32)).to(self.device)
+            ctx_t = torch.from_numpy(ctx_feats[None, :]).to(self.device)
+            sty_t = (
+                None
+                if self.style_vec is None
+                else torch.from_numpy(self.style_vec[None, :]).to(self.device)
+            )
+            prior_wdl_arr = (
+                np.asarray(base_pred.wdl, dtype=np.float32)
+                if base_pred.wdl is not None
+                else np.array([0.33, 0.34, 0.33], dtype=np.float32)
+            )
+            pwdl_t = torch.from_numpy(prior_wdl_arr[None, :]).to(self.device)
+            out = self.reranker(
+                cf_t,
+                cm_t,
+                pr_t,
+                ctx_t,
+                style_vec=sty_t,
+                prior_wdl=pwdl_t,
+            )
+            probs_k = out.probs[0].cpu().numpy()
+            wdl_arr = out.wdl_probs[0].cpu().numpy()
+            log_scale = float(out.log_scale[0].item())
+            budget_logit = float(out.budget_frac_logit[0].item())
+
+        n_valid = int(ex.cand_mask.sum())
+        valid_moves = list(ex.candidate_moves[:n_valid])
+        valid_probs = probs_k[:n_valid].astype(np.float64)
+
+        if (
+            self.hpd_projector is not None
+            and ex.move_classes is not None
+            and ex.cpls is not None
+            and sf_res is not None
+        ):
+            deepest_h = max(
+                h for h, keep in zip(self.horizons, self.keep_horizons, strict=True) if keep
+            )
+            deep_evals = sf_res.by_horizon.get(deepest_h, {})
+            if deep_evals:
+                best_wdl = max(c.wdl_expected for c in deep_evals.values())
+                wp_drops = {
+                    m: max(0.0, best_wdl - deep_evals[m].wdl_expected) if m in deep_evals else 0.0
+                    for m in valid_moves
+                }
+            else:
+                wp_drops = {m: 0.0 for m in valid_moves}
+            move_classes = {m: ex.move_classes[i] or "good" for i, m in enumerate(valid_moves)}
+            cpls = {m: float(ex.cpls[i]) for i, m in enumerate(valid_moves)}
+            piece_drops = {
+                m: (ex.blunder_types is not None and ex.blunder_types[i] == "piece_drop")
+                for i, m in enumerate(valid_moves)
+            }
+            phi = build_hpd_features(valid_moves, valid_probs, move_classes, wp_drops, cpls, piece_drops)
+            valid_probs = self.hpd_projector.project_array(
+                valid_probs,
+                phi,
+                elo_band=hpd_elo_band(pos.self_elo),
+                speed_group=coarse_speed(pos.speed),
+            )
+
+        top_set = set(valid_moves)
+        tail_mass = sum(p for m, p in base_pred.move_probs.items() if m not in top_set)
+        scale_top = max(0.0, 1.0 - tail_mass)
+        merged: dict[str, float] = {}
+        for m, p in zip(valid_moves, valid_probs, strict=True):
+            merged[m] = float(p) * scale_top
+        for m, p in base_pred.move_probs.items():
+            if m not in top_set:
+                merged[m] = float(p)
+        move_probs = normalize_legal_probs(board, merged)
+
+        wdl_out: tuple[float, float, float] | None = (
+            (float(wdl_arr[0]), float(wdl_arr[1]), float(wdl_arr[2]))
+            if base_pred.wdl is not None
+            else None
+        )
+        think_out = base_pred.think_s
+        if think_out is not None and pos.self_clock_before is not None:
+            think_out = float(
+                bounded_think_time(
+                    float(think_out),
+                    log_scale,
+                    budget_logit,
+                    float(pos.self_clock_before),
+                    int(pos.tc_inc),
+                )
+            )
+        return Prediction(
+            move_probs=move_probs,
+            wdl=wdl_out,
+            think_s=think_out,
+            resign_prob=base_pred.resign_prob,
+        )
+
+    def predict(self, pos: EvalPosition) -> Prediction:
+        base_pred = self.base_adapter.predict(pos)
+        return self._rerank_one(pos, base_pred)
+
+    def predict_batch(self, positions: list[EvalPosition]) -> list[Prediction]:
+        base_preds = self.base_adapter.predict_batch(positions)
+        return [self._rerank_one(p, bp) for p, bp in zip(positions, base_preds, strict=True)]

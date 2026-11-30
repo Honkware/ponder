@@ -245,7 +245,7 @@ class LichessBotFilter:
                             title=title,
                             found=True,
                         )
-            self.save_cache()
+                self.save_cache()
 
         return {k: self._cache[k] for k in ordered_keys}
 
