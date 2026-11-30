@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import base64
-import json
 import os
 import subprocess
 import sys
@@ -44,21 +43,40 @@ def _session_alive(config: Path, session: str) -> bool:
         env=env,
         timeout=25,
     )
-    return res.returncode == 0
+    combined = (res.stdout + "\n" + res.stderr).lower()
+    return res.returncode == 0 and "not found" not in combined and "no active sessions" not in combined
+
+
+def _download_remote(config: Path, session: str, remote_path: str, local_path: Path, *, timeout: int = 25) -> bool:
+    env = os.environ.copy()
+    env["PATH"] = f"{Path.home() / '.local' / 'bin'}:{env.get('PATH', '')}"
+    res = subprocess.run(
+        _colab_cmd(config, "download", "-s", session, remote_path, str(local_path)),
+        text=True,
+        capture_output=True,
+        env=env,
+        timeout=timeout,
+    )
+    return res.returncode == 0 and local_path.exists()
 
 
 def launch_and_watch(
     *,
     config: Path,
     session: str,
-    script_path: Path,
+    script_path: Path | None,
     job_name: str,
-    poll_interval_s: float = 15.0,
+    poll_interval_s: float = 20.0,
     max_wait_s: float = 1800.0,
+    attach: bool = False,
+    start_offset: int = 0,
 ) -> int:
-    script_b64 = base64.b64encode(script_path.read_bytes()).decode("ascii")
     job_dir = f"/content/.ponder_jobs/{job_name}"
-    launcher = f"""
+    if not attach:
+        if script_path is None:
+            raise ValueError("--script is required unless --attach is set")
+        script_b64 = base64.b64encode(script_path.read_bytes()).decode("ascii")
+        launcher = f"""
 import base64, os, pathlib, subprocess, sys
 job_dir = pathlib.Path({job_dir!r})
 job_dir.mkdir(parents=True, exist_ok=True)
@@ -69,6 +87,7 @@ pid_file = job_dir / "job.pid"
 for p in (log_file, rc_file, pid_file):
     if p.exists():
         p.unlink()
+log_file.write_text("", encoding="utf-8")
 script_file.write_bytes(base64.b64decode({script_b64!r}))
 wrapper = job_dir / "wrapper.sh"
 wrapper.write_text(
@@ -92,90 +111,64 @@ proc = subprocess.Popen(
 pid_file.write_text(str(proc.pid), encoding="utf-8")
 print(f"LAUNCHED pid={{proc.pid}}", flush=True)
 """
-    res = _run_exec(config, session, launcher, timeout=45)
-    if res.returncode != 0 or "LAUNCHED pid=" not in res.stdout:
-        print(f"[colab_detached] launch failed (rc={res.returncode}): {res.stdout}\n{res.stderr}", flush=True)
-        return 2
-    print(f"[colab_detached] {res.stdout.strip()}", flush=True)
+        res = _run_exec(config, session, launcher, timeout=45)
+        if res.returncode != 0 or "LAUNCHED pid=" not in res.stdout:
+            print(f"[colab_detached] launch failed (rc={res.returncode}): {res.stdout}\n{res.stderr}", flush=True)
+            return 2
+        print(f"[colab_detached] {res.stdout.strip()}", flush=True)
 
-    offset = 0
+    offset = max(0, int(start_offset))
     t0 = time.monotonic()
-    consecutive_ws_err = 0
+    consecutive_err = 0
+    tmp_log = Path(f"/tmp/colab_detached_{session}_{job_name}.log")
+    tmp_rc = Path(f"/tmp/colab_detached_{session}_{job_name}.rc")
 
     while True:
-        poll_code = f"""
-import json, os, pathlib
-job_dir = pathlib.Path({job_dir!r})
-log_file = job_dir / "job.log"
-rc_file = job_dir / "job.rc"
-pid_file = job_dir / "job.pid"
-offset = {offset}
-chunk = ""
-new_offset = offset
-if log_file.exists():
-    data = log_file.read_bytes()
-    new_offset = len(data)
-    if new_offset > offset:
-        raw = data[offset:min(new_offset, offset + 65536)]
-        chunk = raw.decode("utf-8", errors="replace")
-        new_offset = offset + len(raw)
-rc = int(rc_file.read_text().strip()) if rc_file.exists() else None
-pid = int(pid_file.read_text().strip()) if pid_file.exists() else None
-alive = False
-if pid is not None:
-    try:
-        os.kill(pid, 0)
-        alive = True
-    except OSError:
-        alive = False
-print("POLL_JSON:" + json.dumps({{"offset": new_offset, "chunk": chunk, "rc": rc, "alive": alive}}), flush=True)
-"""
+        tmp_log.unlink(missing_ok=True)
+        tmp_rc.unlink(missing_ok=True)
         try:
-            pres = _run_exec(config, session, poll_code, timeout=30)
+            log_ok = _download_remote(config, session, f"{job_dir}/job.log", tmp_log, timeout=30)
         except subprocess.TimeoutExpired:
-            pres = subprocess.CompletedProcess(args=[], returncode=124, stdout="", stderr="poll timeout")
+            log_ok = False
 
-        payload = None
-        if pres.returncode == 0:
-            for line in pres.stdout.splitlines():
-                if line.startswith("POLL_JSON:"):
-                    payload = json.loads(line[len("POLL_JSON:") :])
-                    break
-
-        if payload is None:
-            consecutive_ws_err += 1
-            print(
-                f"[colab_detached] transient poll error #{consecutive_ws_err} (rc={pres.returncode}); checking session...",
-                flush=True,
-            )
+        if not log_ok:
+            consecutive_err += 1
             if not _session_alive(config, session):
                 print(
                     f"[colab_detached] session {session!r} was terminated server-side (no longer in Colab assignments).",
                     flush=True,
                 )
                 return 3
-            if consecutive_ws_err >= 5:
+            print(f"[colab_detached] transient HTTP log poll error #{consecutive_err}; session still alive.", flush=True)
+            if consecutive_err >= 5:
                 print("[colab_detached] too many consecutive poll failures.", flush=True)
                 return 4
             time.sleep(min(poll_interval_s, 10.0))
             continue
 
-        consecutive_ws_err = 0
-        offset = int(payload["offset"])
-        if payload["chunk"]:
-            print(payload["chunk"], end="", flush=True)
+        consecutive_err = 0
+        data = tmp_log.read_bytes()
+        if len(data) > offset:
+            print(data[offset:].decode("utf-8", errors="replace"), end="", flush=True)
+            offset = len(data)
 
-        if payload["rc"] is not None:
-            rc = int(payload["rc"])
-            print(f"[colab_detached] job {job_name!r} finished with rc={rc}", flush=True)
-            return rc
+        try:
+            rc_ok = _download_remote(config, session, f"{job_dir}/job.rc", tmp_rc, timeout=20)
+        except subprocess.TimeoutExpired:
+            rc_ok = False
 
-        if not payload["alive"]:
-            print(f"[colab_detached] job {job_name!r} exited without writing rc (possible OOM/SIGKILL).", flush=True)
-            return 5
+        if rc_ok:
+            raw_rc = tmp_rc.read_text(encoding="utf-8", errors="replace").strip()
+            if raw_rc:
+                rc = int(raw_rc)
+                print(f"[colab_detached] job {job_name!r} finished with rc={rc}", flush=True)
+                return rc
 
         if time.monotonic() - t0 > max_wait_s:
-            print(f"[colab_detached] local watch budget ({max_wait_s:.0f}s) reached; job still running remotely.", flush=True)
+            print(
+                f"[colab_detached] watch budget ({max_wait_s:.0f}s) reached at offset={offset}; job still running.",
+                flush=True,
+            )
             return 10
 
         time.sleep(poll_interval_s)
@@ -185,8 +178,10 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Run a Python script detached on a Colab session with auto-reconnect polling.")
     p.add_argument("--config", type=Path, required=True)
     p.add_argument("--session", required=True)
-    p.add_argument("--script", type=Path, required=True)
+    p.add_argument("--script", type=Path, default=None)
     p.add_argument("--job-name", default="job")
+    p.add_argument("--attach", action="store_true")
+    p.add_argument("--offset", type=int, default=0)
     p.add_argument("--poll-interval", type=float, default=15.0)
     p.add_argument("--max-wait", type=float, default=480.0)
     args = p.parse_args(argv)
@@ -197,6 +192,8 @@ def main(argv: list[str] | None = None) -> int:
         job_name=args.job_name,
         poll_interval_s=args.poll_interval,
         max_wait_s=args.max_wait,
+        attach=args.attach,
+        start_offset=args.offset,
     )
 
 
