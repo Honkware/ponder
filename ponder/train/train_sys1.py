@@ -495,6 +495,8 @@ class TrainSys1Config:
     resume: str | None = None
     train_cache: str | None = None
     val_cache: str | None = None
+    hf_repo: str | None = None
+    hf_subdir: str | None = None
     d_model: int | None = None
     n_layers: int | None = None
     n_heads: int | None = None
@@ -1114,7 +1116,7 @@ def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
                 )
                 if last_val_metrics["val_loss"] < best_val_loss:
                     best_val_loss = last_val_metrics["val_loss"]
-                    save_training_checkpoint(
+                    best_path = save_training_checkpoint(
                         out_dir / "best.pt",
                         model=model,
                         optimizer=optimizer,
@@ -1125,6 +1127,21 @@ def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
                         best_val_loss=best_val_loss,
                         metrics=last_val_metrics,
                     )
+                    if cfg.hf_repo:
+                        from huggingface_hub import HfApi
+
+                        api = HfApi()
+                        api.create_repo(cfg.hf_repo, repo_type="model", private=True, exist_ok=True)
+                        prefix = (cfg.hf_subdir or cfg.arm).strip("/")
+                        for local_p in (best_path, metrics_path):
+                            if local_p.exists():
+                                api.upload_file(
+                                    path_or_fileobj=str(local_p),
+                                    path_in_repo=f"{prefix}/{local_p.name}",
+                                    repo_id=cfg.hf_repo,
+                                    repo_type="model",
+                                )
+                        print(f"[sys1:{cfg.arm}] synced best.pt@{global_step} -> {cfg.hf_repo}/{prefix}", flush=True)
 
             if cfg.save_every > 0 and global_step % cfg.save_every == 0:
                 save_training_checkpoint(
@@ -1238,6 +1255,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--resume", default=None)
     parser.add_argument("--train-cache", default=None)
     parser.add_argument("--val-cache", default=None)
+    parser.add_argument("--hf-repo", default=None)
+    parser.add_argument("--hf-subdir", default=None)
     parser.add_argument("--d-model", type=int, default=None)
     parser.add_argument("--n-layers", type=int, default=None)
     parser.add_argument("--n-heads", type=int, default=None)
@@ -1283,6 +1302,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         resume=args.resume,
         train_cache=args.train_cache,
         val_cache=args.val_cache,
+        hf_repo=args.hf_repo,
+        hf_subdir=args.hf_subdir,
         d_model=args.d_model,
         n_layers=args.n_layers,
         n_heads=args.n_heads,
