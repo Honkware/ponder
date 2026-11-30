@@ -58,16 +58,14 @@ class Sys2RerankedAdapter(BaseAdapter):
         self.name = name or f"{base_adapter.name}_sys2"
         self._sf: MultiHorizonStockfish | None = None
         if stockfish_path is not None and any(self.keep_horizons):
-            max_active = max(
+            active_horizons = tuple(
                 h for h, keep in zip(self.horizons, self.keep_horizons, strict=True) if keep
             )
-            active_horizons = tuple(min(h, max_active) for h in self.horizons)
             self._sf = MultiHorizonStockfish(
                 stockfish_path,
                 horizons=active_horizons,
                 threads=1,
                 hash_mb=sf_hash_mb,
-                compute_blunder_types=bool(hpd_projector is not None),
             )
 
     def close(self) -> None:
@@ -88,7 +86,11 @@ class Sys2RerankedAdapter(BaseAdapter):
         if self._sf is not None:
             ordered = sorted(base_pred.move_probs.items(), key=lambda kv: (-kv[1], kv[0]))
             top_moves = [m for m, _ in ordered[:MAX_CANDIDATES]]
-            sf_res = self._sf.evaluate(board, top_moves)
+            sf_res = self._sf.evaluate(
+                board,
+                top_moves,
+                classify_blunders=bool(self.hpd_projector is not None),
+            )
 
         ex = extract_candidate_features(pos, base_pred, sf_horizon_evals=sf_res, horizons=self.horizons)
         cand_feats, ctx_feats = apply_horizon_mask(ex.cand_feats, ex.ctx_feats, self.keep_horizons)

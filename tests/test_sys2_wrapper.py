@@ -74,3 +74,52 @@ def test_sys2_wrapper_zero_init_identity_and_clock_bound() -> None:
     # No-increment 20s remaining clock must bound the huge 120s base think_s strictly below 0.35 * 20s.
     assert sys2_pred.think_s is not None
     assert sys2_pred.think_s <= 0.35 * 20.0 + 1e-6
+
+
+def test_sys2_wrapper_with_stockfish19_and_hpd() -> None:
+    from pathlib import Path
+    import pytest
+    from ponder.models.sys2.hpd_proj import HpdInfoProjector
+
+    sf_path = Path.home() / ".cache/ponder/stockfish19/stockfish"
+    if not sf_path.is_file():
+        pytest.skip("local Stockfish 19 binary not available")
+
+    pos = EvalPosition(
+        game_id="g2",
+        month="2026-09",
+        ply=12,
+        fen=chess.STARTING_FEN,
+        moves_prefix=(),
+        clocks_prefix=(),
+        think_prefix=(),
+        target_move="e2e4",
+        target_think_s=4.0,
+        target_resign=False,
+        mover_outcome=1,
+        self_elo=1800,
+        opp_elo=1800,
+        tc_base=600,
+        tc_inc=0,
+        self_clock_before=120.0,
+        opp_clock_before=120.0,
+        speed="rapid_10_0",
+        clock_band="moderate",
+        think_band="4_7s",
+        under_30s=False,
+        phase="opening",
+    )
+    wrapped = Sys2RerankedAdapter(
+        _StubAdapter(),
+        PonderSys2Reranker(),
+        stockfish_path=sf_path,
+        keep_horizons=(True, True, True, False),
+        hpd_projector=HpdInfoProjector(),
+        device="cpu",
+    )
+    try:
+        out = wrapped.predict(pos)
+    finally:
+        wrapped.close()
+    assert abs(sum(out.move_probs.values()) - 1.0) < 1e-6
+    assert out.think_s is not None and out.think_s <= 0.35 * 120.0 + 1e-6
