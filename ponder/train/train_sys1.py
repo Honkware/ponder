@@ -289,6 +289,164 @@ class Sys1ParquetDataset(Dataset[dict[str, torch.Tensor]]):
         return item
 
 
+_CACHE_DATASET_WORKER: Sys1ParquetDataset | None = None
+
+
+def _init_cache_worker(shard_paths: tuple[str, ...], max_train_month: str | None) -> None:
+    global _CACHE_DATASET_WORKER
+    _CACHE_DATASET_WORKER = Sys1ParquetDataset(shard_paths, max_train_month=max_train_month)
+
+
+def _encode_cache_chunk(bounds: tuple[int, int]) -> dict[str, np.ndarray]:
+    assert _CACHE_DATASET_WORKER is not None
+    ds = _CACHE_DATASET_WORKER
+    start, end = bounds
+    n = end - start
+    k = ds.max_teacher_topk
+    packed_bytes = (VOCAB_SIZE + 7) // 8
+
+    board = np.empty((n, 64, 18), dtype=np.float16)
+    temporal = np.empty((n, 24), dtype=np.float16)
+    hist = np.zeros((n, 20, 12), dtype=np.float16)
+    hmask = np.zeros((n, 20), dtype=np.bool_)
+    legal = np.empty((n, packed_bytes), dtype=np.uint8)
+    t_move = np.empty((n,), dtype=np.int16)
+    wdl = np.empty((n,), dtype=np.int8)
+    resign = np.empty((n,), dtype=np.uint8)
+    think_bin = np.empty((n,), dtype=np.int16)
+    tm_idx = np.empty((n, k), dtype=np.int16)
+    tm_prob = np.empty((n, k), dtype=np.float16)
+    has_tp = np.empty((n,), dtype=np.bool_)
+    twdl = np.empty((n, 3), dtype=np.float16)
+    has_tw = np.empty((n,), dtype=np.bool_)
+    tthink = np.empty((n,), dtype=np.float16)
+    has_tt = np.empty((n,), dtype=np.bool_)
+
+    for offset, idx in enumerate(range(start, end)):
+        it = ds[idx]
+        board[offset] = it["board_feats"].numpy().astype(np.float16)
+        temporal[offset] = it["temporal_feats"].numpy().astype(np.float16)
+        if "history_feats" in it:
+            hist[offset] = it["history_feats"].numpy().astype(np.float16)
+            hmask[offset] = it["history_mask"].numpy()
+        legal[offset] = np.packbits(it["legal_mask"].numpy().astype(np.uint8))
+        t_move[offset] = int(it["target_move_idx"].item())
+        wdl[offset] = int(it["wdl_target"].item())
+        resign[offset] = 1 if float(it["target_resign"].item()) > 0.5 else 0
+        think_bin[offset] = int(it["target_think_bin"].item())
+        tm_idx[offset] = it["teacher_move_idxs"].numpy().astype(np.int16)
+        tm_prob[offset] = it["teacher_move_probs"].numpy().astype(np.float16)
+        has_tp[offset] = bool(it["has_teacher_policy"].item())
+        twdl[offset] = it["teacher_wdl"].numpy().astype(np.float16)
+        has_tw[offset] = bool(it["has_teacher_wdl"].item())
+        tthink[offset] = float(it["teacher_think_s"].item())
+        has_tt[offset] = bool(it["has_teacher_think"].item())
+
+    return {
+        "board_feats": board,
+        "temporal_feats": temporal,
+        "history_feats": hist,
+        "history_mask": hmask,
+        "legal_mask_packed": legal,
+        "target_move_idx": t_move,
+        "wdl_target": wdl,
+        "target_resign": resign,
+        "target_think_bin": think_bin,
+        "teacher_move_idxs": tm_idx,
+        "teacher_move_probs": tm_prob,
+        "has_teacher_policy": has_tp,
+        "teacher_wdl": twdl,
+        "has_teacher_wdl": has_tw,
+        "teacher_think_s": tthink,
+        "has_teacher_think": has_tt,
+    }
+
+
+class EncodedSys1Dataset(Dataset[dict[str, torch.Tensor]]):
+    """In-memory pre-encoded tensor dataset eliminating Python chess replay during training."""
+
+    def __init__(self, tensors: dict[str, torch.Tensor]) -> None:
+        self._data = tensors
+        self._n = int(tensors["board_feats"].shape[0])
+
+    def __len__(self) -> int:
+        return self._n
+
+    def __getitem__(self, idx: int) -> dict[str, torch.Tensor]:
+        d = self._data
+        legal_bits = np.unpackbits(d["legal_mask_packed"][idx].numpy())[:VOCAB_SIZE].astype(np.bool_)
+        return {
+            "board_feats": d["board_feats"][idx].float(),
+            "temporal_feats": d["temporal_feats"][idx].float(),
+            "history_feats": d["history_feats"][idx].float(),
+            "history_mask": d["history_mask"][idx],
+            "legal_mask": torch.from_numpy(legal_bits),
+            "target_move_idx": d["target_move_idx"][idx].long(),
+            "wdl_target": d["wdl_target"][idx].long(),
+            "target_resign": d["target_resign"][idx].float(),
+            "target_think_bin": d["target_think_bin"][idx].long(),
+            "teacher_move_idxs": d["teacher_move_idxs"][idx].long(),
+            "teacher_move_probs": d["teacher_move_probs"][idx].float(),
+            "has_teacher_policy": d["has_teacher_policy"][idx],
+            "teacher_wdl": d["teacher_wdl"][idx].float(),
+            "has_teacher_wdl": d["has_teacher_wdl"][idx],
+            "teacher_think_s": d["teacher_think_s"][idx].float(),
+            "has_teacher_think": d["has_teacher_think"][idx],
+        }
+
+
+def build_or_load_encoded_cache(
+    shard_paths: Sequence[str | Path],
+    cache_path: str | Path,
+    *,
+    max_train_month: str | None = CUTOFF_MONTH,
+    workers: int = 0,
+) -> EncodedSys1Dataset:
+    """Build or load a compact pre-encoded .pt tensor cache for fast multi-arm training."""
+    from concurrent.futures import ProcessPoolExecutor
+    import os
+
+    dest = Path(cache_path)
+    if dest.exists():
+        t0 = time.monotonic()
+        payload = torch.load(dest, map_location="cpu", weights_only=True)
+        n = int(payload["board_feats"].shape[0])
+        print(f"[sys1] loaded encoded cache {dest} ({n} rows in {time.monotonic() - t0:.1f}s)", flush=True)
+        return EncodedSys1Dataset(payload)
+
+    resolved = tuple(str(p) for p in resolve_shard_paths(shard_paths))
+    base_ds = Sys1ParquetDataset(resolved, max_train_month=max_train_month)
+    total = len(base_ds)
+    t0 = time.monotonic()
+    n_workers = workers if workers > 0 else min(os.cpu_count() or 1, 8)
+    chunk_size = max(256, min(4096, (total + n_workers * 4 - 1) // (n_workers * 4)))
+    bounds = [(s, min(s + chunk_size, total)) for s in range(0, total, chunk_size)]
+
+    if n_workers <= 1 or len(bounds) <= 1:
+        _init_cache_worker(resolved, max_train_month)
+        chunks = [_encode_cache_chunk(b) for b in bounds]
+    else:
+        with ProcessPoolExecutor(
+            max_workers=n_workers,
+            initializer=_init_cache_worker,
+            initargs=(resolved, max_train_month),
+        ) as ex:
+            chunks = list(ex.map(_encode_cache_chunk, bounds))
+
+    keys = list(chunks[0].keys())
+    merged = {k: torch.from_numpy(np.concatenate([c[k] for c in chunks], axis=0)) for k in keys}
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp_dest = dest.with_suffix(dest.suffix + ".tmp")
+    torch.save(merged, tmp_dest)
+    tmp_dest.replace(dest)
+    dt = max(time.monotonic() - t0, 1e-6)
+    print(
+        f"[sys1] built encoded cache {dest} ({total} rows in {dt:.1f}s, {total / dt:.0f} pos/s)",
+        flush=True,
+    )
+    return EncodedSys1Dataset(merged)
+
+
 @dataclass(slots=True, frozen=True)
 class TrainSys1Config:
     arm: str = "fixed_gab"
@@ -323,6 +481,8 @@ class TrainSys1Config:
     save_every: int = 500
     log_every: int = 20
     resume: str | None = None
+    train_cache: str | None = None
+    val_cache: str | None = None
     d_model: int | None = None
     n_layers: int | None = None
     n_heads: int | None = None
@@ -734,10 +894,17 @@ def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     metrics_path = out_dir / "metrics.jsonl"
 
-    train_ds = Sys1ParquetDataset(
-        cfg.train_shards,
-        max_train_month=cfg.max_train_month,
-    )
+    if cfg.train_cache is not None:
+        train_ds: Dataset[dict[str, torch.Tensor]] = build_or_load_encoded_cache(
+            cfg.train_shards,
+            cfg.train_cache,
+            max_train_month=cfg.max_train_month,
+        )
+    else:
+        train_ds = Sys1ParquetDataset(
+            cfg.train_shards,
+            max_train_month=cfg.max_train_month,
+        )
     train_gen = torch.Generator()
     train_gen.manual_seed(cfg.seed)
     train_loader = DataLoader(
@@ -751,7 +918,14 @@ def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
 
     val_loader: DataLoader[dict[str, torch.Tensor]] | None = None
     if cfg.val_parquet is not None:
-        val_ds = Sys1ParquetDataset([cfg.val_parquet], max_train_month=None)
+        if cfg.val_cache is not None:
+            val_ds: Dataset[dict[str, torch.Tensor]] = build_or_load_encoded_cache(
+                [cfg.val_parquet],
+                cfg.val_cache,
+                max_train_month=None,
+            )
+        else:
+            val_ds = Sys1ParquetDataset([cfg.val_parquet], max_train_month=None)
         val_loader = DataLoader(
             val_ds,
             batch_size=cfg.batch_size,
@@ -896,6 +1070,13 @@ def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
 
             if cfg.log_every > 0 and (global_step % cfg.log_every == 0 or global_step == 1 or global_step == target_steps):
                 _append_jsonl(metrics_path, {"event": "train", **step_record})
+                rate = global_step / max(step_record["elapsed_s"], 1e-6)
+                print(
+                    f"[sys1:{cfg.arm}] step {global_step}/{target_steps} "
+                    f"loss={step_record['loss']:.4f} ce={step_record['move_ce']:.4f} "
+                    f"top1={step_record['top1'] * 100.0:.2f}% ({rate:.1f} step/s)",
+                    flush=True,
+                )
 
             if val_loader is not None and cfg.val_every > 0 and (
                 global_step % cfg.val_every == 0 or global_step == target_steps
@@ -911,6 +1092,13 @@ def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
                 _append_jsonl(
                     metrics_path,
                     {"event": "val", "step": global_step, "epoch": epoch, **last_val_metrics},
+                )
+                print(
+                    f"[sys1:{cfg.arm}] val@{global_step} "
+                    f"loss={last_val_metrics['val_loss']:.4f} nll={last_val_metrics['val_move_ce']:.4f} "
+                    f"top1={last_val_metrics['val_top1'] * 100.0:.2f}% "
+                    f"wdl={last_val_metrics['val_wdl_loss']:.4f} resign={last_val_metrics['val_resign_loss']:.4f}",
+                    flush=True,
                 )
                 if last_val_metrics["val_loss"] < best_val_loss:
                     best_val_loss = last_val_metrics["val_loss"]
@@ -1036,6 +1224,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--save-every", type=int, default=500)
     parser.add_argument("--log-every", type=int, default=20)
     parser.add_argument("--resume", default=None)
+    parser.add_argument("--train-cache", default=None)
+    parser.add_argument("--val-cache", default=None)
     parser.add_argument("--d-model", type=int, default=None)
     parser.add_argument("--n-layers", type=int, default=None)
     parser.add_argument("--n-heads", type=int, default=None)
@@ -1079,6 +1269,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         save_every=args.save_every,
         log_every=args.log_every,
         resume=args.resume,
+        train_cache=args.train_cache,
+        val_cache=args.val_cache,
         d_model=args.d_model,
         n_layers=args.n_layers,
         n_heads=args.n_heads,

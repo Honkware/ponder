@@ -174,24 +174,30 @@ def _compress_onnx_weights_fp16(src_path: Path, dst_path: Path, min_elems: int =
     replaced: dict[str, str] = {}
 
     for idx, init in enumerate(list(graph.initializer)):
-        if init.data_type != TensorProto.FLOAT:
+        if init.data_type != TensorProto.FLOAT or init.name in replaced:
             continue
         arr = numpy_helper.to_array(init)
         if arr.size < min_elems:
             continue
-        fp16_name = f"{init.name}__fp16"
+        orig_name = init.name
+        fp16_name = f"{orig_name}__fp16"
         fp16_init = numpy_helper.from_array(arr.astype(np.float16), name=fp16_name)
         graph.initializer[idx].CopyFrom(fp16_init)
         cast_nodes.append(
             helper.make_node(
                 "Cast",
                 inputs=[fp16_name],
-                outputs=[init.name],
+                outputs=[orig_name],
                 to=TensorProto.FLOAT,
-                name=f"Cast_{init.name}",
+                name=f"Cast_{orig_name}",
             )
         )
-        replaced[init.name] = fp16_name
+        replaced[orig_name] = fp16_name
+
+    # Remove any graph.input entries that shadowed rewritten initializers.
+    kept_inputs = [inp for inp in graph.input if inp.name not in replaced]
+    del graph.input[:]
+    graph.input.extend(kept_inputs)
 
     if cast_nodes:
         existing = list(graph.node)

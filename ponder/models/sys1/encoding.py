@@ -367,7 +367,19 @@ def _replay_and_encode_history(
     has_clocks = len(pos.clocks_prefix) == n_moves
     tc_base = max(0.0, float(pos.tc_base))
 
-    seen: dict[str, int] = {board.board_fen(): 1}
+    def _placement_key(b: chess.Board) -> tuple[int, int, int, int, int, int, int, int]:
+        return (
+            b.pawns,
+            b.knights,
+            b.bishops,
+            b.rooks,
+            b.queens,
+            b.kings,
+            b.occupied_co[chess.WHITE],
+            b.occupied_co[chess.BLACK],
+        )
+
+    seen: dict[tuple[int, int, int, int, int, int, int, int], int] = {_placement_key(board): 1}
 
     for idx, uci in enumerate(pos.moves_prefix):
         mv = chess.Move.from_uci(uci)
@@ -412,10 +424,10 @@ def _replay_and_encode_history(
         else:
             board.push(mv)
 
-        key = board.board_fen()
+        key = _placement_key(board)
         seen[key] = seen.get(key, 0) + 1
 
-    rep_count = seen.get(board.board_fen(), 1)
+    rep_count = seen.get(_placement_key(board), 1)
     return board, history_feats, history_mask, rep_count
 
 
