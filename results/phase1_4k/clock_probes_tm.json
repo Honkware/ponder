@@ -1,0 +1,43 @@
+{
+  "models": {
+    "maia3_79m_raw": {
+      "hi90_vs_lo05": {
+        "mean_js_nats": 0.0,
+        "mean_think_delta_s": 0.0,
+        "n_move": 120,
+        "top1_flip_rate": 0.0
+      },
+      "orig_nll": 1.381,
+      "orig_top1": 0.5583,
+      "orig_vs_perm": {
+        "mean_js_nats": 0.0,
+        "mean_think_delta_s": 0.0,
+        "n_move": 120,
+        "top1_flip_rate": 0.0
+      },
+      "perm_nll": 1.381,
+      "perm_nll_penalty": 0.0,
+      "perm_top1": 0.5583
+    },
+    "temporal_79m": {
+      "hi90_vs_lo05": {
+        "mean_js_nats": 0.03592,
+        "mean_think_delta_s": 0.061,
+        "n_move": 120,
+        "top1_flip_rate": 0.2667
+      },
+      "orig_nll": 1.2815,
+      "orig_top1": 0.6,
+      "orig_vs_perm": {
+        "mean_js_nats": 0.02397,
+        "mean_think_delta_s": 0.157,
+        "n_move": 120,
+        "top1_flip_rate": 0.1833
+      },
+      "perm_nll": 1.4332,
+      "perm_nll_penalty": 0.15175,
+      "perm_top1": 0.525
+    }
+  },
+  "n_positions": 120
+}

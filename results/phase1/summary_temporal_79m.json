@@ -1,0 +1,40 @@
+{
+  "adapter_name": "temporal_marvin_79m_cond_1650k",
+  "device": "cuda",
+  "elapsed_s": 270.719,
+  "gpu": {
+    "cuda_available": true,
+    "device_name": "NVIDIA L4",
+    "platform": "Linux-6.6.159+-x86_64-with-glibc2.39",
+    "python": "3.13.16",
+    "torch_version": "2.14.1+cu130",
+    "vram_total_mb": 22563.1
+  },
+  "input": "/content/phase1_eval.parquet",
+  "load_s": 0.0,
+  "metrics": {
+    "n_games": 33189,
+    "n_move_positions": 32479,
+    "n_positions": 35479,
+    "nll": 1.328007711969938,
+    "resign_f1": 0.7338396624472574,
+    "resign_precision": 0.7432478632478633,
+    "resign_recall": 0.7246666666666667,
+    "think_mae": 6.357218314992692,
+    "think_median_ae": 2.5510729629292506,
+    "think_pearson_r": 0.6074771067247101,
+    "think_spearman_rho": 0.8012428459246311,
+    "top1": 0.5656578096616275,
+    "top3": 0.8288740416884757,
+    "top5": 0.9101573324301857,
+    "wdl_acc": 0.7132951887031765,
+    "wdl_auc": 0.8384342244104505,
+    "wdl_brier": 0.1581764663865614,
+    "wdl_logloss": 0.6059210345655642
+  },
+  "model": "temporal_79m",
+  "n_scored": 35479,
+  "output": "/content/out/preds_temporal_79m.parquet",
+  "peak_vram_mb": 0.0,
+  "positions_per_sec": 131.05
+}

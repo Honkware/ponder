@@ -8,11 +8,14 @@ target/
 /runs/
 *.pgn
 *.pgn.zst
+*.jsonl
 *.jsonl.gz
 *.parquet
 *.pt
 *.pth
 *.safetensors
 *.onnx
+results/*/all7/
+results/p1_verify/
 .env
 *.token

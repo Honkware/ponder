@@ -1,0 +1,40 @@
+{
+  "adapter_name": "otter",
+  "device": "cuda",
+  "elapsed_s": 89.656,
+  "gpu": {
+    "cuda_available": true,
+    "device_name": "NVIDIA L4",
+    "platform": "Linux-6.6.159+-x86_64-with-glibc2.39",
+    "python": "3.13.16",
+    "torch_version": "2.14.1+cu130",
+    "vram_total_mb": 22563.1
+  },
+  "input": "/content/phase1_eval.parquet",
+  "load_s": 0.0,
+  "metrics": {
+    "n_games": 33189,
+    "n_move_positions": 32479,
+    "n_positions": 35479,
+    "nll": 1.4740265039682876,
+    "resign_f1": null,
+    "resign_precision": null,
+    "resign_recall": null,
+    "think_mae": null,
+    "think_median_ae": null,
+    "think_pearson_r": null,
+    "think_spearman_rho": null,
+    "top1": 0.5320360848548292,
+    "top3": 0.8008867268080914,
+    "top5": 0.8902367683734105,
+    "wdl_acc": null,
+    "wdl_auc": null,
+    "wdl_brier": null,
+    "wdl_logloss": null
+  },
+  "model": "otter",
+  "n_scored": 35479,
+  "output": "/content/out/preds_otter.parquet",
+  "peak_vram_mb": 284.7,
+  "positions_per_sec": 395.73
+}

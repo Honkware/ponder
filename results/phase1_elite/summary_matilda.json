@@ -1,0 +1,40 @@
+{
+  "adapter_name": "matilda",
+  "device": "cuda",
+  "elapsed_s": 306.27,
+  "gpu": {
+    "cuda_available": true,
+    "device_name": "Tesla T4",
+    "platform": "Linux-6.6.159+-x86_64-with-glibc2.39",
+    "python": "3.13.16",
+    "torch_version": "2.14.1+cu130",
+    "vram_total_mb": 14912.7
+  },
+  "input": "/content/phase1_elite_2600.parquet",
+  "load_s": 0.0,
+  "metrics": {
+    "n_games": 300,
+    "n_move_positions": 300,
+    "n_positions": 300,
+    "nll": 1.1519522224002428,
+    "resign_f1": null,
+    "resign_precision": null,
+    "resign_recall": null,
+    "think_mae": null,
+    "think_median_ae": null,
+    "think_pearson_r": null,
+    "think_spearman_rho": null,
+    "top1": 0.6466666666666666,
+    "top3": 0.8666666666666667,
+    "top5": 0.94,
+    "wdl_acc": null,
+    "wdl_auc": null,
+    "wdl_brier": null,
+    "wdl_logloss": null
+  },
+  "model": "matilda",
+  "n_scored": 300,
+  "output": "/content/out/preds_matilda.parquet",
+  "peak_vram_mb": 179.0,
+  "positions_per_sec": 0.98
+}

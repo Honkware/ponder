@@ -1,0 +1,40 @@
+{
+  "adapter_name": "dsc_150m",
+  "device": "cuda",
+  "elapsed_s": 154.387,
+  "gpu": {
+    "cuda_available": true,
+    "device_name": "NVIDIA L4",
+    "platform": "Linux-6.6.159+-x86_64-with-glibc2.39",
+    "python": "3.13.16",
+    "torch_version": "2.14.1+cu130",
+    "vram_total_mb": 22563.1
+  },
+  "input": "/content/phase1_eval.parquet",
+  "load_s": 0.0,
+  "metrics": {
+    "n_games": 33189,
+    "n_move_positions": 32479,
+    "n_positions": 35479,
+    "nll": 1.691697626781582,
+    "resign_f1": null,
+    "resign_precision": null,
+    "resign_recall": null,
+    "think_mae": null,
+    "think_median_ae": null,
+    "think_pearson_r": null,
+    "think_spearman_rho": null,
+    "top1": 0.48967024846824103,
+    "top3": 0.7446657840450753,
+    "top5": 0.8350318667446658,
+    "wdl_acc": 0.6442120691113052,
+    "wdl_auc": 0.7377020018467016,
+    "wdl_brier": 0.2094335184984463,
+    "wdl_logloss": 0.9934630364923509
+  },
+  "model": "dsc_150m",
+  "n_scored": 35479,
+  "output": "/content/out/preds_dsc_150m.parquet",
+  "peak_vram_mb": 1422.1,
+  "positions_per_sec": 229.81
+}

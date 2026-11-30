@@ -1,0 +1,40 @@
+{
+  "adapter_name": "maia3_79m",
+  "device": "cuda",
+  "elapsed_s": 169.206,
+  "gpu": {
+    "cuda_available": true,
+    "device_name": "NVIDIA L4",
+    "platform": "Linux-6.6.159+-x86_64-with-glibc2.39",
+    "python": "3.13.16",
+    "torch_version": "2.14.1+cu130",
+    "vram_total_mb": 22563.1
+  },
+  "input": "/content/phase1_eval.parquet",
+  "load_s": 0.002,
+  "metrics": {
+    "n_games": 33189,
+    "n_move_positions": 32479,
+    "n_positions": 35479,
+    "nll": 1.3726335418873448,
+    "resign_f1": null,
+    "resign_precision": null,
+    "resign_recall": null,
+    "think_mae": null,
+    "think_median_ae": null,
+    "think_pearson_r": null,
+    "think_spearman_rho": null,
+    "top1": 0.553496105175652,
+    "top3": 0.822377536254195,
+    "top5": 0.9064010591459096,
+    "wdl_acc": 0.6903238535471687,
+    "wdl_auc": 0.8075204844720303,
+    "wdl_brier": 0.17223950400015234,
+    "wdl_logloss": 0.659721246948635
+  },
+  "model": "maia3_79m_raw",
+  "n_scored": 35479,
+  "output": "/content/out/preds_maia3_79m_raw.parquet",
+  "peak_vram_mb": 832.4,
+  "positions_per_sec": 209.68
+}

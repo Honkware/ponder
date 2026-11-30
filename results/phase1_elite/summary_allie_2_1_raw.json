@@ -1,0 +1,40 @@
+{
+  "adapter_name": "allie_2_1",
+  "device": "cuda",
+  "elapsed_s": 500.893,
+  "gpu": {
+    "cuda_available": true,
+    "device_name": "NVIDIA L4",
+    "platform": "Linux-6.6.159+-x86_64-with-glibc2.39",
+    "python": "3.13.16",
+    "torch_version": "2.14.1+cu130",
+    "vram_total_mb": 22563.1
+  },
+  "input": "/content/phase1_elite_2600.parquet",
+  "load_s": 0.001,
+  "metrics": {
+    "n_games": 1277,
+    "n_move_positions": 1277,
+    "n_positions": 1277,
+    "nll": 1.0412014849776423,
+    "resign_f1": 0.0,
+    "resign_precision": 0.0,
+    "resign_recall": 0.0,
+    "think_mae": 1.0181899850273546,
+    "think_median_ae": 0.5095803829874513,
+    "think_pearson_r": 0.626323894478765,
+    "think_spearman_rho": 0.7163867112515742,
+    "top1": 0.6342991386061081,
+    "top3": 0.8981989036805011,
+    "top5": 0.9553641346906813,
+    "wdl_acc": 0.6805011746280345,
+    "wdl_auc": 0.8046212735122398,
+    "wdl_brier": 0.1695092538349575,
+    "wdl_logloss": 0.6712836795467723
+  },
+  "model": "allie_2_1_raw",
+  "n_scored": 1277,
+  "output": "/content/out/preds_allie_elite_2600.parquet",
+  "peak_vram_mb": 19520.9,
+  "positions_per_sec": 2.55
+}
