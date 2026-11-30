@@ -14,9 +14,12 @@ import pyarrow.parquet as pq
 import torch
 
 from ponder.eval.adapters.temporal import (
+    PROMO_INDEX,
     TemporalAdapter,
+    _canonical_to_real_move,
+    _softmax,
+    canonicalize_board,
     collate_temporal_batch,
-    decode_temporal_outputs,
     encode_temporal_position,
 )
 from ponder.models.sys1.encoding import MOVE_TO_IDX, canonicalize_move
@@ -27,12 +30,37 @@ from ponder.train.train_sys1 import (
     check_train_month,
 )
 
+_TIME_BINS = np.arange(121, dtype=np.float64)
 
-def _encode_temporal_slice(positions: list[Any]) -> list[tuple[str, dict[str, np.ndarray]]]:
-    out: list[tuple[str, dict[str, np.ndarray]]] = []
+
+def _encode_temporal_slice(
+    positions: list[Any],
+) -> list[tuple[dict[str, np.ndarray], np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
+    out: list[tuple[dict[str, np.ndarray], np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
     for pos in positions:
         board, feats = encode_temporal_position(pos)
-        out.append((board.fen(), feats))
+        canon = canonicalize_board(board)
+        flip = board.turn == chess.BLACK
+        legal_canon = list(canon.legal_moves)
+        n_leg = len(legal_canon)
+        from_sqs = np.empty(n_leg, dtype=np.intp)
+        to_sqs = np.empty(n_leg, dtype=np.intp)
+        move_flats = np.empty(n_leg, dtype=np.intp)
+        promo_idxs = np.full(n_leg, -1, dtype=np.int8)
+        ponder_idxs = np.full(n_leg, -1, dtype=np.int16)
+        for j, mv in enumerate(legal_canon):
+            fsq = mv.from_square
+            tsq = mv.to_square
+            from_sqs[j] = fsq
+            to_sqs[j] = tsq
+            move_flats[j] = fsq * 64 + tsq
+            if mv.promotion is not None and 56 <= tsq <= 63:
+                promo_idxs[j] = PROMO_INDEX[mv.promotion]
+            real_uci = _canonical_to_real_move(mv, board.turn).uci()
+            p_idx = MOVE_TO_IDX.get(canonicalize_move(real_uci, flip))
+            if p_idx is not None:
+                ponder_idxs[j] = int(p_idx)
+        out.append((feats, from_sqs, to_sqs, move_flats, promo_idxs, ponder_idxs))
     return out
 
 
@@ -149,102 +177,127 @@ def enrich_cache_with_temporal(
         has_time_head = adapter.has_time_head
         t_inf = time.monotonic()
 
-        for chunk_start in range(0, n, super_chunk):
-            chunk_end = min(chunk_start + super_chunk, n)
-            sub_pos = positions[chunk_start:chunk_end]
-            n_sub = len(sub_pos)
+        def _submit_chunk(c_start: int, c_end: int) -> list[Any]:
+            sub = positions[c_start:c_end]
+            if pool is None:
+                return _encode_temporal_slice(sub)
+            n_s = len(sub)
+            slice_sz = max(64, (n_s + encode_workers - 1) // encode_workers)
+            slices = [sub[s : s + slice_sz] for s in range(0, n_s, slice_sz)]
+            return [pool.submit(_encode_temporal_slice, sl) for sl in slices]
 
+        chunk_bounds = [(cs, min(cs + super_chunk, n)) for cs in range(0, n, super_chunk)]
+        pending = _submit_chunk(*chunk_bounds[0]) if chunk_bounds else []
+
+        for ci, (chunk_start, chunk_end) in enumerate(chunk_bounds):
             if pool is not None:
-                slice_sz = max(64, (n_sub + encode_workers - 1) // encode_workers)
-                slices = [sub_pos[s : s + slice_sz] for s in range(0, n_sub, slice_sz)]
-                encoded_all: list[tuple[str, dict[str, np.ndarray]]] = []
-                for part in pool.map(_encode_temporal_slice, slices):
-                    encoded_all.extend(part)
+                encoded_all: list[Any] = []
+                for fut in pending:
+                    encoded_all.extend(fut.result())
             else:
-                encoded_all = _encode_temporal_slice(sub_pos)
+                encoded_all = pending
 
+            # Start encoding the next chunk in background workers while GPU runs this chunk.
+            if ci + 1 < len(chunk_bounds):
+                pending = _submit_chunk(*chunk_bounds[ci + 1])
+            else:
+                pending = []
+
+            n_sub = chunk_end - chunk_start
             for b0 in range(0, n_sub, batch_size):
                 b1 = min(b0 + batch_size, n_sub)
-                fens_b = [encoded_all[j][0] for j in range(b0, b1)]
-                feats_b = [encoded_all[j][1] for j in range(b0, b1)]
+                feats_b = [encoded_all[j][0] for j in range(b0, b1)]
                 batch = collate_temporal_batch(feats_b)
                 (
                     move_logits,
                     wdl_logits,
-                    resign_logit,
+                    _resign_logit,
                     _flag_logit,
                     time_baseline,
                     time_from_logits,
                     time_to_logits,
                     promo_logits,
                 ) = run_fn(batch)
-                resign_flat = np.asarray(resign_logit, dtype=np.float64).reshape(-1)
 
-                for local_j, fen in enumerate(fens_b):
+                # Vectorized WDL softmax over the whole batch at once.
+                wdl_probs_b = _softmax(np.asarray(wdl_logits, dtype=np.float64))
+
+                for local_j in range(b1 - b0):
                     row_idx = chunk_start + b0 + local_j
                     pos = positions[row_idx]
-                    board = chess.Board(fen)
-                    pred = decode_temporal_outputs(
-                        board,
-                        move_logits[local_j],
-                        wdl_logits[local_j],
-                        float(resign_flat[local_j]),
-                        time_baseline[local_j],
-                        time_from_logits[local_j],
-                        time_to_logits[local_j],
-                        promo_logits[local_j],
-                        has_time_head=has_time_head,
-                    )
+                    _, from_sqs, to_sqs, move_flats, promo_idxs, ponder_idxs = encoded_all[b0 + local_j]
+                    n_leg = len(move_flats)
+                    if n_leg == 0:
+                        continue
+
+                    scores = np.asarray(move_logits[local_j], dtype=np.float64)[move_flats]
+                    p_mask = promo_idxs >= 0
+                    if np.any(p_mask):
+                        promo_p = _softmax(np.asarray(promo_logits[local_j], dtype=np.float64))
+                        scores[p_mask] += np.log(
+                            np.maximum(1e-12, promo_p[to_sqs[p_mask] - 56, promo_idxs[p_mask]])
+                        )
+                    probs = _softmax(scores)
+
                     if not pos.target_resign:
-                        flip = board.turn == chess.BLACK
-                        ordered = sorted(pred.move_probs.items(), key=lambda kv: kv[1], reverse=True)[:top_k]
-                        t_idxs = np.zeros((top_k,), dtype=np.int16)
-                        t_probs = np.zeros((top_k,), dtype=np.float16)
-                        valid_sum = 0.0
-                        pairs: list[tuple[int, float]] = []
-                        for uci, prob in ordered:
-                            idx = MOVE_TO_IDX.get(canonicalize_move(uci, flip))
-                            if idx is not None and prob > 0.0:
-                                pairs.append((int(idx), float(prob)))
-                                valid_sum += float(prob)
-                        if valid_sum > 0.0:
-                            for j, (idx, prob) in enumerate(pairs):
-                                t_idxs[j] = idx
-                                t_probs[j] = np.float16(prob / valid_sum)
+                        valid_mask = (ponder_idxs >= 0) & (probs > 0.0)
+                        if np.any(valid_mask):
+                            v_idxs = ponder_idxs[valid_mask]
+                            v_probs = probs[valid_mask]
+                            order = np.argsort(v_probs)[::-1][:top_k]
+                            sel_idxs = v_idxs[order]
+                            sel_probs = v_probs[order]
+                            valid_sum = float(sel_probs.sum())
+                            if valid_sum > 0.0:
+                                t_idxs = np.zeros((top_k,), dtype=np.int16)
+                                t_probs = np.zeros((top_k,), dtype=np.float16)
+                                m = len(sel_idxs)
+                                t_idxs[:m] = sel_idxs
+                                t_probs[:m] = (sel_probs / valid_sum).astype(np.float16)
 
-                            if bool(has_tp[row_idx]):
-                                b_idxs, b_probs = _blend_topk(
-                                    tm_idx[row_idx],
-                                    tm_prob[row_idx].astype(np.float32),
-                                    t_idxs,
-                                    t_probs.astype(np.float32),
-                                    allie_weight=allie_weight,
-                                    top_k=top_k,
-                                )
-                                tm_idx[row_idx] = b_idxs
-                                tm_prob[row_idx] = b_probs
-                                blended_count += 1
-                            else:
-                                tm_idx[row_idx] = t_idxs
-                                tm_prob[row_idx] = t_probs
-                                has_tp[row_idx] = True
-                                filled_count += 1
+                                if bool(has_tp[row_idx]):
+                                    b_idxs, b_probs = _blend_topk(
+                                        tm_idx[row_idx],
+                                        tm_prob[row_idx].astype(np.float32),
+                                        t_idxs,
+                                        t_probs.astype(np.float32),
+                                        allie_weight=allie_weight,
+                                        top_k=top_k,
+                                    )
+                                    tm_idx[row_idx] = b_idxs
+                                    tm_prob[row_idx] = b_probs
+                                    blended_count += 1
+                                else:
+                                    tm_idx[row_idx] = t_idxs
+                                    tm_prob[row_idx] = t_probs
+                                    has_tp[row_idx] = True
+                                    filled_count += 1
 
-                    if pred.wdl is not None:
-                        w_vec = np.asarray(pred.wdl, dtype=np.float32)
-                        if bool(has_tw[row_idx]):
-                            w_vec = allie_weight * twdl[row_idx].astype(np.float32) + (1.0 - allie_weight) * w_vec
-                        s = float(w_vec.sum())
-                        if s > 0.0:
-                            twdl[row_idx] = (w_vec / s).astype(np.float16)
-                            has_tw[row_idx] = True
+                    # Temporal WDL order is [loss, draw, win]; Ponder order is [win, draw, loss].
+                    w_vec = np.array(
+                        [wdl_probs_b[local_j, 2], wdl_probs_b[local_j, 1], wdl_probs_b[local_j, 0]],
+                        dtype=np.float32,
+                    )
+                    if bool(has_tw[row_idx]):
+                        w_vec = allie_weight * twdl[row_idx].astype(np.float32) + (1.0 - allie_weight) * w_vec
+                    s = float(w_vec.sum())
+                    if s > 0.0:
+                        twdl[row_idx] = (w_vec / s).astype(np.float16)
+                        has_tw[row_idx] = True
 
-                    if (not pos.target_resign) and pred.think_s is not None and np.isfinite(pred.think_s):
-                        th = float(pred.think_s)
-                        if bool(has_tt[row_idx]) and np.isfinite(float(tthink[row_idx])):
-                            th = allie_weight * float(tthink[row_idx]) + (1.0 - allie_weight) * th
-                        tthink[row_idx] = np.float16(max(0.0, th))
-                        has_tt[row_idx] = True
+                    if (not pos.target_resign) and has_time_head:
+                        t_logits = (
+                            np.asarray(time_baseline[local_j], dtype=np.float64)[None, :]
+                            + np.asarray(time_from_logits[local_j], dtype=np.float64)[from_sqs]
+                            + np.asarray(time_to_logits[local_j], dtype=np.float64)[to_sqs]
+                        )
+                        t_probs_m = _softmax(t_logits)
+                        th = float(np.dot(probs, t_probs_m @ _TIME_BINS[: t_probs_m.shape[-1]]))
+                        if np.isfinite(th):
+                            if bool(has_tt[row_idx]) and np.isfinite(float(tthink[row_idx])):
+                                th = allie_weight * float(tthink[row_idx]) + (1.0 - allie_weight) * th
+                            tthink[row_idx] = np.float16(max(0.0, th))
+                            has_tt[row_idx] = True
 
             dt_now = max(time.monotonic() - t_inf, 1e-6)
             print(

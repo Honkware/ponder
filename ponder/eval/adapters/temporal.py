@@ -288,16 +288,17 @@ def decode_temporal_outputs(
     # Policy-weighted mixture expectation over legal moves (leak-free position-level think_s).
     think_s: float | None = None
     if has_time_head:
-        expected = 0.0
-        for mv, prob in zip(legal_canon, probs):
-            expected += float(prob) * temporal_move_think_s(
-                time_baseline,
-                time_from_logits,
-                time_to_logits,
-                mv.from_square,
-                mv.to_square,
-            )
-        think_s = float(expected)
+        from_sqs = np.fromiter((mv.from_square for mv in legal_canon), dtype=np.intp, count=len(legal_canon))
+        to_sqs = np.fromiter((mv.to_square for mv in legal_canon), dtype=np.intp, count=len(legal_canon))
+        t_logits = (
+            np.asarray(time_baseline, dtype=np.float64)[None, :]
+            + np.asarray(time_from_logits, dtype=np.float64)[from_sqs]
+            + np.asarray(time_to_logits, dtype=np.float64)[to_sqs]
+        )
+        t_probs = _softmax(t_logits)
+        bins = np.arange(t_probs.shape[-1], dtype=np.float64)
+        move_thinks = t_probs @ bins
+        think_s = float(np.dot(probs, move_thinks))
 
     return Prediction(
         move_probs=move_probs,
