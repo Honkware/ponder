@@ -55,7 +55,7 @@ def _blend_topk(
         if idx >= 0 and prob > 0.0:
             merged[idx] = merged.get(idx, 0.0) + w_t * float(prob)
 
-    out_idxs = np.full((top_k,), -1, dtype=np.int16)
+    out_idxs = np.zeros((top_k,), dtype=np.int16)
     out_probs = np.zeros((top_k,), dtype=np.float16)
     if not merged:
         return out_idxs, out_probs
@@ -84,6 +84,7 @@ def enrich_cache_with_temporal(
     token: str | None = None,
     hf_repo: str | None = None,
     hf_path: str | None = None,
+    runner: Any | None = None,
 ) -> Path:
     """Score a pre-cutoff parquet with Temporal-79M and write/enrich a .pt cache.
 
@@ -112,19 +113,9 @@ def enrich_cache_with_temporal(
         del ds
         tmp_base.unlink(missing_ok=True)
 
-    adapter = TemporalAdapter(
-        checkpoint=checkpoint,
-        backend=backend,
-        device=device,
-        batch_size=batch_size,
-        token=token,
-    )
-    runner = adapter._ensure_runner()
-    has_time_head = adapter.has_time_head
-
-    # Materialize EvalPosition rows cleanly from Arrow columns.
+    # Materialize EvalPosition rows cleanly from Arrow columns before CUDA init.
     cols = {name: table.column(name).to_pylist() for name in table.column_names}
-    positions = [_row_to_eval_position({k: cols[k][i] for k in cols}) for i in range(n)]
+    positions = [_row_to_eval_position({k: cols[k][i] for k in cols}, i) for i in range(n)]
     del cols, table
     gc.collect()
 
@@ -140,19 +131,37 @@ def enrich_cache_with_temporal(
     super_chunk = max(batch_size * 8, 4096)
     blended_count = 0
     filled_count = 0
-    t_inf = time.monotonic()
 
-    with ProcessPoolExecutor(max_workers=max(1, encode_workers)) as pool:
+    # Fork CPU encoder workers before initializing ONNX Runtime CUDA context.
+    pool: ProcessPoolExecutor | None = (
+        ProcessPoolExecutor(max_workers=encode_workers) if encode_workers > 1 else None
+    )
+    try:
+        adapter = TemporalAdapter(
+            checkpoint=checkpoint,
+            backend=backend,
+            device=device,
+            batch_size=batch_size,
+            token=token,
+            runner=runner,
+        )
+        run_fn = adapter._ensure_runner()
+        has_time_head = adapter.has_time_head
+        t_inf = time.monotonic()
+
         for chunk_start in range(0, n, super_chunk):
             chunk_end = min(chunk_start + super_chunk, n)
             sub_pos = positions[chunk_start:chunk_end]
             n_sub = len(sub_pos)
-            slice_sz = max(64, (n_sub + encode_workers - 1) // max(1, encode_workers))
-            slices = [sub_pos[s : s + slice_sz] for s in range(0, n_sub, slice_sz)]
 
-            encoded_all: list[tuple[str, dict[str, np.ndarray]]] = []
-            for part in pool.map(_encode_temporal_slice, slices):
-                encoded_all.extend(part)
+            if pool is not None:
+                slice_sz = max(64, (n_sub + encode_workers - 1) // encode_workers)
+                slices = [sub_pos[s : s + slice_sz] for s in range(0, n_sub, slice_sz)]
+                encoded_all: list[tuple[str, dict[str, np.ndarray]]] = []
+                for part in pool.map(_encode_temporal_slice, slices):
+                    encoded_all.extend(part)
+            else:
+                encoded_all = _encode_temporal_slice(sub_pos)
 
             for b0 in range(0, n_sub, batch_size):
                 b1 = min(b0 + batch_size, n_sub)
@@ -168,11 +177,12 @@ def enrich_cache_with_temporal(
                     time_from_logits,
                     time_to_logits,
                     promo_logits,
-                ) = runner(batch)
+                ) = run_fn(batch)
                 resign_flat = np.asarray(resign_logit, dtype=np.float64).reshape(-1)
 
                 for local_j, fen in enumerate(fens_b):
                     row_idx = chunk_start + b0 + local_j
+                    pos = positions[row_idx]
                     board = chess.Board(fen)
                     pred = decode_temporal_outputs(
                         board,
@@ -185,39 +195,40 @@ def enrich_cache_with_temporal(
                         promo_logits[local_j],
                         has_time_head=has_time_head,
                     )
-                    flip = board.turn == chess.BLACK
-                    ordered = sorted(pred.move_probs.items(), key=lambda kv: kv[1], reverse=True)[:top_k]
-                    t_idxs = np.full((top_k,), -1, dtype=np.int16)
-                    t_probs = np.zeros((top_k,), dtype=np.float16)
-                    valid_sum = 0.0
-                    pairs: list[tuple[int, float]] = []
-                    for uci, prob in ordered:
-                        idx = MOVE_TO_IDX.get(canonicalize_move(uci, flip))
-                        if idx is not None and prob > 0.0:
-                            pairs.append((int(idx), float(prob)))
-                            valid_sum += float(prob)
-                    if valid_sum > 0.0:
-                        for j, (idx, prob) in enumerate(pairs):
-                            t_idxs[j] = idx
-                            t_probs[j] = np.float16(prob / valid_sum)
+                    if not pos.target_resign:
+                        flip = board.turn == chess.BLACK
+                        ordered = sorted(pred.move_probs.items(), key=lambda kv: kv[1], reverse=True)[:top_k]
+                        t_idxs = np.zeros((top_k,), dtype=np.int16)
+                        t_probs = np.zeros((top_k,), dtype=np.float16)
+                        valid_sum = 0.0
+                        pairs: list[tuple[int, float]] = []
+                        for uci, prob in ordered:
+                            idx = MOVE_TO_IDX.get(canonicalize_move(uci, flip))
+                            if idx is not None and prob > 0.0:
+                                pairs.append((int(idx), float(prob)))
+                                valid_sum += float(prob)
+                        if valid_sum > 0.0:
+                            for j, (idx, prob) in enumerate(pairs):
+                                t_idxs[j] = idx
+                                t_probs[j] = np.float16(prob / valid_sum)
 
-                        if bool(has_tp[row_idx]):
-                            b_idxs, b_probs = _blend_topk(
-                                tm_idx[row_idx],
-                                tm_prob[row_idx].astype(np.float32),
-                                t_idxs,
-                                t_probs.astype(np.float32),
-                                allie_weight=allie_weight,
-                                top_k=top_k,
-                            )
-                            tm_idx[row_idx] = b_idxs
-                            tm_prob[row_idx] = b_probs
-                            blended_count += 1
-                        else:
-                            tm_idx[row_idx] = t_idxs
-                            tm_prob[row_idx] = t_probs
-                            has_tp[row_idx] = True
-                            filled_count += 1
+                            if bool(has_tp[row_idx]):
+                                b_idxs, b_probs = _blend_topk(
+                                    tm_idx[row_idx],
+                                    tm_prob[row_idx].astype(np.float32),
+                                    t_idxs,
+                                    t_probs.astype(np.float32),
+                                    allie_weight=allie_weight,
+                                    top_k=top_k,
+                                )
+                                tm_idx[row_idx] = b_idxs
+                                tm_prob[row_idx] = b_probs
+                                blended_count += 1
+                            else:
+                                tm_idx[row_idx] = t_idxs
+                                tm_prob[row_idx] = t_probs
+                                has_tp[row_idx] = True
+                                filled_count += 1
 
                     if pred.wdl is not None:
                         w_vec = np.asarray(pred.wdl, dtype=np.float32)
@@ -228,7 +239,7 @@ def enrich_cache_with_temporal(
                             twdl[row_idx] = (w_vec / s).astype(np.float16)
                             has_tw[row_idx] = True
 
-                    if pred.think_s is not None and np.isfinite(pred.think_s):
+                    if (not pos.target_resign) and pred.think_s is not None and np.isfinite(pred.think_s):
                         th = float(pred.think_s)
                         if bool(has_tt[row_idx]) and np.isfinite(float(tthink[row_idx])):
                             th = allie_weight * float(tthink[row_idx]) + (1.0 - allie_weight) * th
@@ -241,6 +252,9 @@ def enrich_cache_with_temporal(
                 f"blended={blended_count}, filled={filled_count})",
                 flush=True,
             )
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True)
 
     payload["teacher_move_idxs"] = torch.from_numpy(tm_idx)
     payload["teacher_move_probs"] = torch.from_numpy(tm_prob)

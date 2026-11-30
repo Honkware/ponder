@@ -459,3 +459,63 @@ def test_train_sys1_multi_cache_and_warm_start(tmp_path: Path) -> None:
     assert run2["steps"] == 3
     assert run2["best_val_loss"] is not None
 
+
+def test_distill_temporal_enriches_and_blends(tmp_path: Path) -> None:
+    import numpy as np
+
+    from ponder.train.distill_temporal import enrich_cache_with_temporal
+    from ponder.train.train_sys1 import build_or_load_encoded_cache
+
+    positions = _extract_sample_positions("2026-07")
+    distill_pq = tmp_path / "distill.parquet"
+    human_pq = tmp_path / "human.parquet"
+    _write_distilled_shard(positions, distill_pq, use_ucis=False)
+    write_positions_parquet(positions, human_pq, cutoff=None)
+
+    base_cache = tmp_path / "distill_base.pt"
+    build_or_load_encoded_cache([distill_pq], base_cache, max_train_month="2026-08", workers=1)
+
+    def _mock_runner(batch: dict[str, np.ndarray]) -> tuple[np.ndarray, ...]:
+        bsz = batch["board_history"].shape[0]
+        return (
+            np.zeros((bsz, 4096), dtype=np.float32),
+            np.tile(np.array([[0.2, 0.3, 0.5]], dtype=np.float32), (bsz, 1)),
+            np.full((bsz,), -2.0, dtype=np.float32),
+            np.full((bsz,), -4.0, dtype=np.float32),
+            np.zeros((bsz, 121), dtype=np.float32),
+            np.zeros((bsz, 64, 121), dtype=np.float32),
+            np.zeros((bsz, 64, 121), dtype=np.float32),
+            np.zeros((bsz, 8, 4), dtype=np.float32),
+        )
+
+    ens_out = tmp_path / "ens.pt"
+    enrich_cache_with_temporal(
+        parquet_path=distill_pq,
+        in_cache_path=base_cache,
+        out_cache_path=ens_out,
+        batch_size=8,
+        encode_workers=1,
+        allie_weight=0.55,
+        runner=_mock_runner,
+    )
+    ens_data = torch.load(ens_out, map_location="cpu", weights_only=True)
+    assert int(ens_data["has_teacher_policy"].sum()) == len(positions) - 1
+    assert int(ens_data["has_teacher_wdl"].sum()) == len(positions)
+    assert int(ens_data["has_teacher_think"].sum()) == len(positions) - 1
+    assert int(ens_data["teacher_move_idxs"].min()) >= 0
+
+    human_out = tmp_path / "human_t79.pt"
+    enrich_cache_with_temporal(
+        parquet_path=human_pq,
+        in_cache_path=None,
+        out_cache_path=human_out,
+        batch_size=8,
+        encode_workers=1,
+        runner=_mock_runner,
+    )
+    hum_data = torch.load(human_out, map_location="cpu", weights_only=True)
+    assert int(hum_data["has_teacher_policy"].sum()) == len(positions) - 1
+    assert int(hum_data["has_teacher_think"].sum()) == len(positions) - 1
+    assert int(hum_data["teacher_move_idxs"].min()) >= 0
+
+
