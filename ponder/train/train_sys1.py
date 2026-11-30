@@ -374,23 +374,22 @@ class EncodedSys1Dataset(Dataset[dict[str, torch.Tensor]]):
 
     def __getitem__(self, idx: int) -> dict[str, torch.Tensor]:
         d = self._data
-        legal_bits = np.unpackbits(d["legal_mask_packed"][idx].numpy())[:VOCAB_SIZE].astype(np.bool_)
         return {
-            "board_feats": d["board_feats"][idx].float(),
-            "temporal_feats": d["temporal_feats"][idx].float(),
-            "history_feats": d["history_feats"][idx].float(),
+            "board_feats": d["board_feats"][idx],
+            "temporal_feats": d["temporal_feats"][idx],
+            "history_feats": d["history_feats"][idx],
             "history_mask": d["history_mask"][idx],
-            "legal_mask": torch.from_numpy(legal_bits),
-            "target_move_idx": d["target_move_idx"][idx].long(),
-            "wdl_target": d["wdl_target"][idx].long(),
-            "target_resign": d["target_resign"][idx].float(),
-            "target_think_bin": d["target_think_bin"][idx].long(),
-            "teacher_move_idxs": d["teacher_move_idxs"][idx].long(),
-            "teacher_move_probs": d["teacher_move_probs"][idx].float(),
+            "legal_mask_packed": d["legal_mask_packed"][idx],
+            "target_move_idx": d["target_move_idx"][idx],
+            "wdl_target": d["wdl_target"][idx],
+            "target_resign": d["target_resign"][idx],
+            "target_think_bin": d["target_think_bin"][idx],
+            "teacher_move_idxs": d["teacher_move_idxs"][idx],
+            "teacher_move_probs": d["teacher_move_probs"][idx],
             "has_teacher_policy": d["has_teacher_policy"][idx],
-            "teacher_wdl": d["teacher_wdl"][idx].float(),
+            "teacher_wdl": d["teacher_wdl"][idx],
             "has_teacher_wdl": d["has_teacher_wdl"][idx],
-            "teacher_think_s": d["teacher_think_s"][idx].float(),
+            "teacher_think_s": d["teacher_think_s"][idx],
             "has_teacher_think": d["has_teacher_think"][idx],
         }
 
@@ -793,8 +792,45 @@ def _apply_lr_schedule(
     return mult
 
 
+_BIT_SHIFTS_CACHE: dict[torch.device, torch.Tensor] = {}
+_FLOAT_KEYS = frozenset(
+    {
+        "board_feats",
+        "temporal_feats",
+        "history_feats",
+        "target_resign",
+        "teacher_move_probs",
+        "teacher_wdl",
+        "teacher_think_s",
+    }
+)
+_LONG_KEYS = frozenset({"target_move_idx", "wdl_target", "target_think_bin", "teacher_move_idxs"})
+
+
+def _unpack_legal_mask_batch(packed: torch.Tensor) -> torch.Tensor:
+    shifts = _BIT_SHIFTS_CACHE.get(packed.device)
+    if shifts is None:
+        shifts = torch.arange(7, -1, -1, dtype=torch.uint8, device=packed.device)
+        _BIT_SHIFTS_CACHE[packed.device] = shifts
+    bits = ((packed.unsqueeze(-1) >> shifts) & 1).reshape(packed.shape[0], -1)
+    return bits[:, :VOCAB_SIZE].bool()
+
+
 def _move_batch_to_device(batch: dict[str, torch.Tensor], device: torch.device) -> dict[str, torch.Tensor]:
-    return {k: v.to(device, non_blocking=(device.type == "cuda")) for k, v in batch.items()}
+    non_blocking = device.type == "cuda"
+    moved: dict[str, torch.Tensor] = {}
+    for k, v in batch.items():
+        if k == "legal_mask_packed":
+            packed = v.to(device, non_blocking=non_blocking)
+            moved["legal_mask"] = _unpack_legal_mask_batch(packed)
+            continue
+        t = v.to(device, non_blocking=non_blocking)
+        if k in _FLOAT_KEYS and t.dtype != torch.float32:
+            t = t.float()
+        elif k in _LONG_KEYS and t.dtype != torch.long:
+            t = t.long()
+        moved[k] = t
+    return moved
 
 
 def _forward_model(
@@ -959,6 +995,9 @@ def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
     else:
         device = torch.device(cfg.device)
 
+    if device.type == "cuda":
+        torch.set_float32_matmul_precision("high")
+
     out_dir = Path(cfg.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     metrics_path = out_dir / "metrics.jsonl"
@@ -990,11 +1029,13 @@ def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
         shuffle=True,
         num_workers=cfg.num_workers,
         pin_memory=(device.type == "cuda"),
+        persistent_workers=(cfg.num_workers > 0),
         generator=train_gen,
     )
 
     val_loader: DataLoader[dict[str, torch.Tensor]] | None = None
     if cfg.val_parquet is not None or (cfg.val_cache is not None and Path(cfg.val_cache).exists()):
+        val_cached = cfg.val_cache is not None
         if cfg.val_cache is not None:
             if Path(cfg.val_cache).exists():
                 val_ds: Dataset[dict[str, torch.Tensor]] = load_encoded_caches([cfg.val_cache])
@@ -1013,7 +1054,7 @@ def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
             val_ds,
             batch_size=cfg.batch_size,
             shuffle=False,
-            num_workers=cfg.num_workers,
+            num_workers=0 if val_cached else cfg.num_workers,
             pin_memory=(device.type == "cuda"),
         )
 
