@@ -534,6 +534,7 @@ class TrainSys1Config:
     think_teacher_weight: float = 0.5
     ema_decay: float = 0.999
     bf16: bool = False
+    fp16: bool = False
     num_workers: int = 0
     seed: int = 0
     device: str = "auto"
@@ -797,16 +798,18 @@ def _move_batch_to_device(batch: dict[str, torch.Tensor], device: torch.device) 
 
 
 def _forward_model(
-    model: PonderSys1Model,
+    model: nn.Module,
     batch: dict[str, torch.Tensor],
     *,
     use_bf16: bool,
+    use_fp16: bool = False,
     device: torch.device,
 ) -> Any:
     hist = batch.get("history_feats")
     mask = batch.get("history_mask")
-    if use_bf16 and device.type == "cuda":
-        with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+    if device.type == "cuda" and (use_bf16 or use_fp16):
+        dtype = torch.bfloat16 if use_bf16 else torch.float16
+        with torch.autocast(device_type="cuda", dtype=dtype):
             return model(
                 batch["board_feats"],
                 batch["temporal_feats"],
@@ -846,7 +849,7 @@ def evaluate_sys1(
 
     for raw_batch in loader:
         batch = _move_batch_to_device(raw_batch, device)
-        out = _forward_model(model, batch, use_bf16=cfg.bf16, device=device)
+        out = _forward_model(model, batch, use_bf16=cfg.bf16, use_fp16=cfg.fp16, device=device)
         loss, metrics = compute_sys1_loss(
             out,
             batch,
@@ -1063,6 +1066,9 @@ def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
     if bin_centers.shape != (THINK_BINS,):
         raise ValueError(f"expected THINK_BIN_CENTERS shape ({THINK_BINS},), got {tuple(bin_centers.shape)}")
 
+    use_fp16 = bool(cfg.fp16 and not cfg.bf16 and device.type == "cuda")
+    scaler = torch.amp.GradScaler("cuda", enabled=use_fp16)
+
     model.train()
     optimizer.zero_grad(set_to_none=True)
 
@@ -1088,7 +1094,7 @@ def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
             if global_step >= target_steps:
                 break
             batch = _move_batch_to_device(raw_batch, device)
-            out = _forward_model(train_model, batch, use_bf16=cfg.bf16, device=device)
+            out = _forward_model(train_model, batch, use_bf16=cfg.bf16, use_fp16=use_fp16, device=device)
             loss, m = compute_sys1_loss(
                 out,
                 batch,
@@ -1101,7 +1107,7 @@ def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
                 think_weight=cfg.think_loss_weight,
                 think_teacher_weight=cfg.think_teacher_weight,
             )
-            (loss / cfg.grad_accum).backward()
+            scaler.scale(loss / cfg.grad_accum).backward()
 
             accum_count += 1
             accum_loss += m["loss"]
@@ -1123,9 +1129,12 @@ def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
                 cfg.warmup_steps,
                 cfg.min_lr_ratio,
             )
+            if use_fp16:
+                scaler.unscale_(optimizer)
             if cfg.grad_clip > 0.0:
                 nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
-            optimizer.step()
+            scaler.step(optimizer)
+            scaler.update()
             optimizer.zero_grad(set_to_none=True)
             ema.update(model)
 
@@ -1320,6 +1329,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--think-teacher-weight", type=float, default=0.5)
     parser.add_argument("--ema-decay", type=float, default=0.999)
     parser.add_argument("--bf16", action="store_true")
+    parser.add_argument("--fp16", action="store_true")
     parser.add_argument("--num-workers", type=int, default=0)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--device", default="auto")
@@ -1376,6 +1386,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         think_teacher_weight=args.think_teacher_weight,
         ema_decay=args.ema_decay,
         bf16=args.bf16,
+        fp16=args.fp16,
         num_workers=args.num_workers,
         seed=args.seed,
         device=args.device,
