@@ -392,3 +392,70 @@ def test_train_sys1_end_to_end_and_adapter(tmp_path: Path, arm: str) -> None:
         assert all(0.0 <= v <= 1.0 for v in pred.wdl)
         assert pred.resign_prob is not None and 0.0 <= pred.resign_prob <= 1.0
         assert pred.think_s is not None and pred.think_s >= 0.0
+
+
+def test_train_sys1_multi_cache_and_warm_start(tmp_path: Path) -> None:
+    from ponder.train.train_sys1 import build_or_load_encoded_cache
+
+    pos_jul = _extract_sample_positions("2026-07")
+    pos_aug = _extract_sample_positions("2026-08")
+    pos_sep = _extract_sample_positions("2026-09")
+
+    shard_a = tmp_path / "a.parquet"
+    shard_b = tmp_path / "b.parquet"
+    val_p = tmp_path / "val.parquet"
+    write_positions_parquet(pos_jul, shard_a, cutoff=None)
+    write_positions_parquet(pos_aug, shard_b, cutoff=None)
+    write_positions_parquet(pos_sep, val_p, cutoff="2026-08")
+
+    cache_a = tmp_path / "cache_a.pt"
+    cache_b = tmp_path / "cache_b.pt"
+    val_cache = tmp_path / "val_cache.pt"
+    build_or_load_encoded_cache([shard_a], cache_a, max_train_month="2026-08", workers=1)
+    build_or_load_encoded_cache([shard_b], cache_b, max_train_month="2026-08", workers=1)
+    build_or_load_encoded_cache([val_p], val_cache, max_train_month=None, workers=1)
+
+    run1 = train_sys1(
+        TrainSys1Config(
+            arm="history_gab",
+            train_cache=(str(cache_a), str(cache_b)),
+            val_cache=str(val_cache),
+            out_dir=str(tmp_path / "run1"),
+            steps=4,
+            batch_size=8,
+            lr_muon=0.02,
+            lr_adam=3e-3,
+            warmup_steps=1,
+            d_model=64,
+            n_layers=2,
+            n_heads=4,
+            val_every=4,
+            device="cpu",
+        )
+    )
+    assert run1["train_rows"] == len(pos_jul) + len(pos_aug)
+    assert run1["steps"] == 4
+
+    run2 = train_sys1(
+        TrainSys1Config(
+            arm="history_gab",
+            train_cache=(str(cache_a), str(cache_b)),
+            val_cache=str(val_cache),
+            out_dir=str(tmp_path / "run2"),
+            steps=3,
+            batch_size=8,
+            lr_muon=0.01,
+            lr_adam=2e-3,
+            warmup_steps=1,
+            d_model=64,
+            n_layers=2,
+            n_heads=4,
+            val_every=3,
+            resume=run1["best_checkpoint"],
+            resume_weights_only=True,
+            device="cpu",
+        )
+    )
+    assert run2["steps"] == 3
+    assert run2["best_val_loss"] is not None
+

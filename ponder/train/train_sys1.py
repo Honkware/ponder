@@ -16,7 +16,7 @@ import pyarrow.parquet as pq
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torch.utils.data import DataLoader, Dataset
+from torch.utils.data import ConcatDataset, DataLoader, Dataset
 
 from ponder.eval.adapters.ponder_sys1 import unpack_encoded_position
 from ponder.models.sys1.arch import PonderSys1Model, Sys1Config
@@ -459,6 +459,40 @@ def build_or_load_encoded_cache(
     return EncodedSys1Dataset(merged)
 
 
+def _normalize_cache_paths(cache_spec: str | Sequence[str | Path] | None) -> tuple[Path, ...]:
+    if cache_spec is None:
+        return ()
+    raw_items = [cache_spec] if isinstance(cache_spec, (str, Path)) else list(cache_spec)
+    paths: list[Path] = []
+    for item in raw_items:
+        for part in str(item).split(","):
+            part = part.strip()
+            if part:
+                paths.append(Path(part))
+    return tuple(paths)
+
+
+def load_encoded_caches(cache_paths: Sequence[str | Path]) -> Dataset[dict[str, torch.Tensor]]:
+    """Load one or more pre-encoded .pt tensor caches without duplicating memory."""
+    datasets: list[EncodedSys1Dataset] = []
+    t0 = time.monotonic()
+    total_rows = 0
+    for raw_path in cache_paths:
+        path = Path(raw_path)
+        payload = torch.load(path, map_location="cpu", weights_only=True)
+        ds = EncodedSys1Dataset(payload)
+        datasets.append(ds)
+        total_rows += len(ds)
+    dt = max(time.monotonic() - t0, 1e-6)
+    print(
+        f"[sys1] loaded {len(datasets)} encoded cache(s) ({total_rows} rows in {dt:.1f}s)",
+        flush=True,
+    )
+    if len(datasets) == 1:
+        return datasets[0]
+    return ConcatDataset(datasets)
+
+
 @dataclass(slots=True, frozen=True)
 class TrainSys1Config:
     arm: str = "fixed_gab"
@@ -493,7 +527,9 @@ class TrainSys1Config:
     save_every: int = 500
     log_every: int = 20
     resume: str | None = None
-    train_cache: str | None = None
+    resume_weights_only: bool = False
+    compile_model: bool = False
+    train_cache: str | tuple[str, ...] | None = None
     val_cache: str | None = None
     hf_repo: str | None = None
     hf_subdir: str | None = None
@@ -891,8 +927,9 @@ def _append_jsonl(path: Path, record: dict[str, Any]) -> None:
 
 def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
     """Run multi-task System-1 training and distillation."""
-    if not cfg.train_shards:
-        raise ValueError("train_shards must be non-empty")
+    train_cache_paths = _normalize_cache_paths(cfg.train_cache)
+    if not cfg.train_shards and not train_cache_paths:
+        raise ValueError("train_shards or train_cache must be provided")
 
     torch.manual_seed(cfg.seed)
     np.random.seed(cfg.seed)
@@ -908,12 +945,20 @@ def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     metrics_path = out_dir / "metrics.jsonl"
 
-    if cfg.train_cache is not None:
-        train_ds: Dataset[dict[str, torch.Tensor]] = build_or_load_encoded_cache(
-            cfg.train_shards,
-            cfg.train_cache,
-            max_train_month=cfg.max_train_month,
-        )
+    if train_cache_paths:
+        if all(p.exists() for p in train_cache_paths):
+            train_ds: Dataset[dict[str, torch.Tensor]] = load_encoded_caches(train_cache_paths)
+        elif len(train_cache_paths) == 1:
+            if not cfg.train_shards:
+                raise ValueError(f"train_shards required to build missing cache {train_cache_paths[0]}")
+            train_ds = build_or_load_encoded_cache(
+                cfg.train_shards,
+                train_cache_paths[0],
+                max_train_month=cfg.max_train_month,
+            )
+        else:
+            missing = [str(p) for p in train_cache_paths if not p.exists()]
+            raise FileNotFoundError(f"missing pre-encoded train cache(s): {missing}")
     else:
         train_ds = Sys1ParquetDataset(
             cfg.train_shards,
@@ -931,14 +976,20 @@ def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
     )
 
     val_loader: DataLoader[dict[str, torch.Tensor]] | None = None
-    if cfg.val_parquet is not None:
+    if cfg.val_parquet is not None or (cfg.val_cache is not None and Path(cfg.val_cache).exists()):
         if cfg.val_cache is not None:
-            val_ds: Dataset[dict[str, torch.Tensor]] = build_or_load_encoded_cache(
-                [cfg.val_parquet],
-                cfg.val_cache,
-                max_train_month=None,
-            )
+            if Path(cfg.val_cache).exists():
+                val_ds: Dataset[dict[str, torch.Tensor]] = load_encoded_caches([cfg.val_cache])
+            else:
+                if cfg.val_parquet is None:
+                    raise ValueError(f"val_parquet required to build missing val cache {cfg.val_cache}")
+                val_ds = build_or_load_encoded_cache(
+                    [cfg.val_parquet],
+                    cfg.val_cache,
+                    max_train_month=None,
+                )
         else:
+            assert cfg.val_parquet is not None
             val_ds = Sys1ParquetDataset([cfg.val_parquet], max_train_month=None)
         val_loader = DataLoader(
             val_ds,
@@ -967,19 +1018,28 @@ def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
 
     if cfg.resume is not None:
         ckpt = torch.load(Path(cfg.resume), map_location=device, weights_only=False)
-        model.load_state_dict(ckpt["state_dict"])
-        if "optimizer" in ckpt:
-            optimizer.load_state_dict(ckpt["optimizer"])
-        if "ema_tracker" in ckpt:
-            ema.load_state_dict(ckpt["ema_tracker"])
-        elif "ema" in ckpt and isinstance(ckpt["ema"], dict):
-            ema.shadow = {
-                k: v.to(device=device, dtype=torch.float32 if v.is_floating_point() else v.dtype)
-                for k, v in ckpt["ema"].items()
-            }
-        start_step = int(ckpt.get("step", 0))
-        start_epoch = int(ckpt.get("epoch", 0))
-        best_val_loss = float(ckpt.get("best_val_loss", float("inf")))
+        if cfg.resume_weights_only:
+            weights = ckpt["ema"] if isinstance(ckpt.get("ema"), dict) else ckpt["state_dict"]
+            model.load_state_dict(weights)
+            ema = ModelEMA(model, decay=cfg.ema_decay, device=device)
+        else:
+            model.load_state_dict(ckpt["state_dict"])
+            if "optimizer" in ckpt:
+                optimizer.load_state_dict(ckpt["optimizer"])
+            if "ema_tracker" in ckpt:
+                ema.load_state_dict(ckpt["ema_tracker"])
+            elif "ema" in ckpt and isinstance(ckpt["ema"], dict):
+                ema.shadow = {
+                    k: v.to(device=device, dtype=torch.float32 if v.is_floating_point() else v.dtype)
+                    for k, v in ckpt["ema"].items()
+                }
+            start_step = int(ckpt.get("step", 0))
+            start_epoch = int(ckpt.get("epoch", 0))
+            best_val_loss = float(ckpt.get("best_val_loss", float("inf")))
+
+    train_model: nn.Module = model
+    if cfg.compile_model and hasattr(torch, "compile"):
+        train_model = torch.compile(model)  # type: ignore[assignment]
 
     micro_per_epoch = max(1, len(train_loader))
     steps_per_epoch = max(1, math.ceil(micro_per_epoch / cfg.grad_accum))
@@ -1013,7 +1073,7 @@ def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
             if global_step >= target_steps:
                 break
             batch = _move_batch_to_device(raw_batch, device)
-            out = _forward_model(model, batch, use_bf16=cfg.bf16, device=device)
+            out = _forward_model(train_model, batch, use_bf16=cfg.bf16, device=device)
             loss, m = compute_sys1_loss(
                 out,
                 batch,
@@ -1084,7 +1144,7 @@ def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
 
             if cfg.log_every > 0 and (global_step % cfg.log_every == 0 or global_step == 1 or global_step == target_steps):
                 _append_jsonl(metrics_path, {"event": "train", **step_record})
-                rate = global_step / max(step_record["elapsed_s"], 1e-6)
+                rate = max(1, global_step - start_step) / max(step_record["elapsed_s"], 1e-6)
                 print(
                     f"[sys1:{cfg.arm}] step {global_step}/{target_steps} "
                     f"loss={step_record['loss']:.4f} ce={step_record['move_ce']:.4f} "
@@ -1222,7 +1282,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         description="Train or distill a Ponder System-1 model with NorMuonAdamW + EMA."
     )
     parser.add_argument("--arm", choices=_VALID_ARMS, default="fixed_gab")
-    parser.add_argument("--train-shards", nargs="+", required=True)
+    parser.add_argument("--train-shards", nargs="*", default=[])
     parser.add_argument("--val-parquet", default=None)
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--steps", type=int, default=None)
@@ -1253,7 +1313,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--save-every", type=int, default=500)
     parser.add_argument("--log-every", type=int, default=20)
     parser.add_argument("--resume", default=None)
-    parser.add_argument("--train-cache", default=None)
+    parser.add_argument("--resume-weights-only", action="store_true")
+    parser.add_argument("--compile", action="store_true")
+    parser.add_argument("--train-cache", nargs="+", default=None)
     parser.add_argument("--val-cache", default=None)
     parser.add_argument("--hf-repo", default=None)
     parser.add_argument("--hf-subdir", default=None)
@@ -1267,6 +1329,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_arg_parser().parse_args(argv)
+    train_cache: str | tuple[str, ...] | None = None
+    if args.train_cache:
+        train_cache = (
+            args.train_cache[0]
+            if len(args.train_cache) == 1
+            else tuple(args.train_cache)
+        )
     cfg = TrainSys1Config(
         arm=args.arm,
         train_shards=tuple(args.train_shards),
@@ -1300,7 +1369,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         save_every=args.save_every,
         log_every=args.log_every,
         resume=args.resume,
-        train_cache=args.train_cache,
+        resume_weights_only=args.resume_weights_only,
+        compile_model=args.compile,
+        train_cache=train_cache,
         val_cache=args.val_cache,
         hf_repo=args.hf_repo,
         hf_subdir=args.hf_subdir,
