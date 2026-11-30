@@ -418,32 +418,47 @@ def build_or_load_encoded_cache(
     base_ds = Sys1ParquetDataset(resolved, max_train_month=max_train_month)
     total = len(base_ds)
     t0 = time.monotonic()
-    n_workers = workers if workers > 0 else min(os.cpu_count() or 1, 12)
+    n_workers = workers if workers > 0 else min(os.cpu_count() or 1, 6)
     chunk_size = max(256, min(4096, (total + n_workers * 6 - 1) // (n_workers * 6)))
     bounds = [(s, min(s + chunk_size, total)) for s in range(0, total, chunk_size)]
 
+    global _CACHE_DATASET_WORKER
     if n_workers <= 1 or len(bounds) <= 1:
-        _init_cache_worker(resolved, None)
+        _CACHE_DATASET_WORKER = base_ds
         chunks = [_encode_cache_chunk(b) for b in bounds]
+        _CACHE_DATASET_WORKER = None
     else:
+        import multiprocessing as mp
+
         chunks = []
         done = 0
         next_log = max(25000, total // 10)
-        with ProcessPoolExecutor(
-            max_workers=n_workers,
-            initializer=_init_cache_worker,
-            initargs=(resolved, None),
-        ) as ex:
-            for ch in ex.map(_encode_cache_chunk, bounds):
-                chunks.append(ch)
-                done += int(ch["board_feats"].shape[0])
-                if done >= next_log or done == total:
-                    dt_now = max(time.monotonic() - t0, 1e-6)
-                    print(
-                        f"[sys1] cache {done}/{total} ({done / dt_now:.0f} pos/s)",
-                        flush=True,
-                    )
-                    next_log = done + max(25000, total // 10)
+        use_fork = "fork" in mp.get_all_start_methods()
+        if use_fork:
+            _CACHE_DATASET_WORKER = base_ds
+            ctx = mp.get_context("fork")
+            ex_ctx = ProcessPoolExecutor(max_workers=n_workers, mp_context=ctx)
+        else:
+            del base_ds
+            ex_ctx = ProcessPoolExecutor(
+                max_workers=n_workers,
+                initializer=_init_cache_worker,
+                initargs=(resolved, None),
+            )
+        try:
+            with ex_ctx as ex:
+                for ch in ex.map(_encode_cache_chunk, bounds):
+                    chunks.append(ch)
+                    done += int(ch["board_feats"].shape[0])
+                    if done >= next_log or done == total:
+                        dt_now = max(time.monotonic() - t0, 1e-6)
+                        print(
+                            f"[sys1] cache {done}/{total} ({done / dt_now:.0f} pos/s)",
+                            flush=True,
+                        )
+                        next_log = done + max(25000, total // 10)
+        finally:
+            _CACHE_DATASET_WORKER = None
 
     keys = list(chunks[0].keys())
     merged = {k: torch.from_numpy(np.concatenate([c[k] for c in chunks], axis=0)) for k in keys}
