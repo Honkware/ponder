@@ -202,6 +202,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--install-deps", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--calibration-path", type=Path, default=None, help="Optional Maia-3 calibration JSON")
     parser.add_argument("--engine-cmd", type=str, default=None, help="Optional UCI engine binary for Matilda")
+    parser.add_argument("--checkpoint", type=Path, default=None, help="Checkpoint path for ponder_sys1")
+    parser.add_argument("--use-bf16", action="store_true", help="Enable bf16 autocast for ponder_sys1")
     return parser.parse_args(argv)
 
 
@@ -226,12 +228,16 @@ def main(argv: list[str] | None = None) -> int:
     adapter_kwargs: dict[str, Any] = {}
     if args.model.startswith(("allie_", "maia3_", "temporal_", "otter")) and hf_token is not None:
         adapter_kwargs["token"] = hf_token
-    if args.model.startswith(("maia3_", "temporal_", "otter", "dsc_")):
+    if args.model.startswith(("maia3_", "temporal_", "otter", "dsc_", "ponder_sys1")):
         adapter_kwargs["batch_size"] = args.batch_size
     if args.model.startswith("maia3_") and args.calibration_path is not None:
         adapter_kwargs["calibration_path"] = args.calibration_path
     if args.model == "matilda" and args.engine_cmd is not None:
         adapter_kwargs["engine_cmd"] = args.engine_cmd
+    if args.model == "ponder_sys1":
+        if args.checkpoint is not None:
+            adapter_kwargs["checkpoint_path"] = args.checkpoint
+        adapter_kwargs["use_bf16"] = args.use_bf16
 
     reset_peak_vram()
     t_load = time.perf_counter()

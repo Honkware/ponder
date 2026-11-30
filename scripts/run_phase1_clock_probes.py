@@ -98,12 +98,19 @@ def main() -> int:
     hf_token = read_hf_token()
     results: dict[str, Any] = {"n_positions": len(positions), "models": {}}
 
-    for name in [m.strip() for m in args.models.split(",") if m.strip()]:
+    for spec in [m.strip() for m in args.models.split(",") if m.strip()]:
+        if "=" in spec:
+            name, ckpt_str = spec.split("=", 1)
+            label = Path(ckpt_str).parent.name or name
+        else:
+            name, ckpt_str, label = spec, None, spec
         if name not in available_adapters():
             raise ValueError(f"unknown adapter {name!r}")
         kwargs: dict[str, Any] = {}
         if name.startswith(("allie_", "maia3_", "temporal_", "otter")) and hf_token:
             kwargs["token"] = hf_token
+        if name == "ponder_sys1" and ckpt_str:
+            kwargs["checkpoint_path"] = Path(ckpt_str)
         adapter = load_adapter(name, device=device, **kwargs)
         try:
             pred_orig = adapter.predict_batch(positions)
@@ -120,7 +127,7 @@ def main() -> int:
 
         orig_sum = summarize_scores(score_positions(positions, pred_orig))
         perm_sum = summarize_scores(score_positions(positions, pred_perm))
-        results["models"][name] = {
+        results["models"][label] = {
             "orig_nll": round(orig_sum.nll or 0.0, 4),
             "perm_nll": round(perm_sum.nll or 0.0, 4),
             "perm_nll_penalty": round((perm_sum.nll or 0.0) - (orig_sum.nll or 0.0), 5),
@@ -129,7 +136,7 @@ def main() -> int:
             "hi90_vs_lo05": _compare_preds(positions, pred_hi, pred_lo),
             "orig_vs_perm": _compare_preds(positions, pred_orig, pred_perm),
         }
-        print(f"[clock_probes] {name}: {json.dumps(results['models'][name])}", flush=True)
+        print(f"[clock_probes] {label}: {json.dumps(results['models'][label])}", flush=True)
 
     args.out_json.parent.mkdir(parents=True, exist_ok=True)
     args.out_json.write_text(json.dumps(results, indent=2, sort_keys=True) + "\n", encoding="utf-8")

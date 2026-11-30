@@ -1606,6 +1606,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     p.add_argument("--seed", type=int, default=42, help="Deterministic ply sampling seed.")
     p.add_argument("--limit", type=int, default=None, help="Optional maximum number of positions.")
+    p.add_argument("--skip-games", type=int, default=0, help="Skip first N games in --games-jsonl.")
+    p.add_argument("--max-games", type=int, default=None, help="Process at most N games after --skip-games.")
+    p.add_argument("--batch-games", type=int, default=16, help="Full games batched per prefill call.")
     p.add_argument("--device", type=str, default=default_device(), help="Torch device (cuda or cpu).")
     p.add_argument("--dtype", type=str, choices=("bfloat16", "float32"), default="bfloat16")
     p.add_argument("--model-repo", type=str, default=HF_REPO, help="HuggingFace repo id for Allie weights.")
@@ -1715,7 +1718,12 @@ def main(argv: Sequence[str] | None = None, *, teacher: TeacherProtocol | None =
         manifest["input_source"] = str(args.input_parquet)
     else:
         assert args.games_jsonl is not None
+        import itertools
+
         game_iter: Iterable[GameRecord] = iter_games_jsonl(args.games_jsonl, max_month=args.max_month)
+        if args.skip_games > 0 or args.max_games is not None:
+            stop = None if args.max_games is None else args.skip_games + args.max_games
+            game_iter = itertools.islice(game_iter, args.skip_games, stop)
         if args.verify_bots:
             bf = LichessBotFilter(cache_path=args.bot_cache)
             verified_games, bot_filter_stats = bf.filter_games(
@@ -1733,8 +1741,11 @@ def main(argv: Sequence[str] | None = None, *, teacher: TeacherProtocol | None =
             seed=args.seed,
             limit=args.limit,
             progress_every=args.progress_every,
+            batch_games=args.batch_games,
         )
         manifest["input_source"] = str(args.games_jsonl)
+        manifest["skip_games"] = int(args.skip_games)
+        manifest["max_games"] = args.max_games
         if bot_filter_stats is not None:
             manifest["bot_filter_stats"] = bot_filter_stats
 
