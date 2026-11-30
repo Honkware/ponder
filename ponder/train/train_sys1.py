@@ -137,27 +137,42 @@ class Sys1ParquetDataset(Dataset[dict[str, torch.Tensor]]):
         self.paths = resolve_shard_paths(shard_paths)
         self.max_train_month = max_train_month
         self.max_teacher_topk = int(max_teacher_topk)
-        self._rows: list[dict[str, Any]] = []
+        self._cols: list[dict[str, Any]] = []
+        self._offsets: list[int] = [0]
 
         for path in self.paths:
-            table = pq.read_table(path)
+            table = pq.read_table(path).combine_chunks()
             if max_train_month is not None:
                 if "month" not in table.column_names:
                     raise ValueError(
                         f"training shard {path} is missing required 'month' column for pre-cutoff guard"
                     )
-                for raw_month in table["month"].to_pylist():
+                for raw_month in set(table["month"].to_pylist()):
                     check_train_month(str(raw_month), max_train_month)
-            self._rows.extend(table.to_pylist())
+            if table.num_rows > 0:
+                self._cols.append({c: table.column(c).chunk(0) for c in table.column_names})
+                self._offsets.append(self._offsets[-1] + table.num_rows)
 
-        if not self._rows:
+        if self._offsets[-1] == 0:
             raise ValueError("loaded dataset has 0 rows")
 
     def __len__(self) -> int:
-        return len(self._rows)
+        return self._offsets[-1]
+
+    def _get_row(self, idx: int) -> dict[str, Any]:
+        import bisect
+
+        if idx < 0:
+            idx += self._offsets[-1]
+        if idx < 0 or idx >= self._offsets[-1]:
+            raise IndexError(idx)
+        t_idx = bisect.bisect_right(self._offsets, idx) - 1
+        local_idx = idx - self._offsets[t_idx]
+        cols = self._cols[t_idx]
+        return {col: arr[local_idx].as_py() for col, arr in cols.items()}
 
     def __getitem__(self, idx: int) -> dict[str, torch.Tensor]:
-        row = self._rows[idx]
+        row = self._get_row(idx)
         pos = _row_to_eval_position(row, idx)
         enc = encode_position(pos)
         board_arr, temporal_arr, hist_arr, mask_arr, flip = unpack_encoded_position(enc, pos)
