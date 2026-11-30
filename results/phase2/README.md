@@ -8,10 +8,10 @@ Total Colab GPU budget used for all of Phase 2 (`60,052` positions x 4 Stockfish
 
 ## 1. Compact Browser-Ready System-2 Architecture & ONNX Parity
 
-- **Model:** Clean-room permutation-invariant zero-init Set-Transformer (`PonderSys2Reranker`, `d_model=64`, `n_heads=4`, `n_layers=2`, `d_ff=192`, **`107,590` parameters**).
-- **ONNX export:** `runs/phase2/ponder_sys2_compact.onnx` = **`505.2 KB` FP32** (~`130 KB` INT8), verified exact PyTorch <-> ONNXRuntime parity (`max_abs_diff = 2.38e-07`), peak inference VRAM `8.6 MB`.
-- **Single-pass multi-horizon Stockfish 19 ladder:** `searchmoves=top_16, multipv=16` streaming snapshots at `(160, 1600, 16000, 60000)` total nodes (~`10 / 100 / 1k / 4k` per candidate, depths ~`1 / 3 / 6 / 9-10`), `100%` candidate coverage at `47.6 pos/s` on 12 CPU cores.
-- **Convex 10-parameter HPD-Preserving Information Projection (`HpdInfoProjector`):** Fitted via L-BFGS-B on `5,889` strictly held-out pre-cutoff calibration samples (`<= 2026-08`).
+- Model: clean-room permutation-invariant zero-init Set-Transformer (`PonderSys2Reranker`, `d_model=64`, `n_heads=4`, `n_layers=2`, `d_ff=192`, `107,590` parameters).
+- ONNX export: `runs/phase2/ponder_sys2_compact.onnx` = `505.2 KB` FP32 (~`130 KB` INT8), verified exact PyTorch <-> ONNXRuntime parity (`max_abs_diff = 2.38e-07`), peak inference VRAM `8.6 MB`.
+- Single-pass multi-horizon Stockfish 19 ladder: `searchmoves=top_16, multipv=16` streaming snapshots at `(160, 1600, 16000, 60000)` total nodes (~`10 / 100 / 1k / 4k` per candidate, depths ~`1 / 3 / 6 / 9-10`), `100%` candidate coverage at `47.6 pos/s` on 12 CPU cores.
+- Convex 10-parameter HPD-Preserving Information Projection (`HpdInfoProjector`): fitted via L-BFGS-B on `5,889` strictly held-out pre-cutoff calibration samples (`<= 2026-08`).
 
 ---
 

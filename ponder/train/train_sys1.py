@@ -1,0 +1,1085 @@
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import math
+import re
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, Sequence
+
+import chess
+import numpy as np
+import pyarrow.parquet as pq
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from torch.utils.data import DataLoader, Dataset
+
+from ponder.eval.adapters.ponder_sys1 import unpack_encoded_position
+from ponder.models.sys1.arch import PonderSys1Model, Sys1Config
+from ponder.models.sys1.encoding import (
+    MOVE_TO_IDX,
+    THINK_BIN_CENTERS,
+    THINK_BINS,
+    VOCAB_SIZE,
+    canonicalize_move,
+    encode_position,
+    think_s_to_bin,
+)
+from ponder.schema import CUTOFF_MONTH, EvalPosition
+from ponder.train.muon import ModelEMA, NorMuonAdamW
+
+_MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+_VALID_ARMS = ("fixed_gab", "history_gab", "looped_gab")
+MAX_TEACHER_TOPK = 16
+
+
+def check_train_month(month: str, max_train_month: str = CUTOFF_MONTH) -> None:
+    """Enforce strict pre-cutoff guard: every training row must have month <= max_train_month."""
+    if not isinstance(month, str) or not _MONTH_RE.match(month):
+        raise ValueError(f"invalid YYYY-MM training month: {month!r}")
+    if not isinstance(max_train_month, str) or not _MONTH_RE.match(max_train_month):
+        raise ValueError(f"invalid YYYY-MM max_train_month: {max_train_month!r}")
+    if month > max_train_month:
+        raise ValueError(
+            f"pre-cutoff leakage detected: training row month {month!r} > max_train_month {max_train_month!r}"
+        )
+
+
+def _outcome_to_wdl_idx(raw: Any) -> int:
+    if raw is None:
+        return -100
+    val = int(raw)
+    if val == 1:
+        return 0
+    if val == 0:
+        return 1
+    if val == -1:
+        return 2
+    raise ValueError(f"unsupported mover_outcome {val!r}; expected -1, 0, or 1")
+
+
+def resolve_shard_paths(specs: Sequence[str | Path]) -> list[Path]:
+    """Expand file paths, directories, and glob patterns into a sorted list of Parquet paths."""
+    paths: list[Path] = []
+    seen: set[Path] = set()
+    for raw in specs:
+        s = str(raw)
+        matches = glob.glob(s)
+        candidates = [Path(m) for m in sorted(matches)] if matches else [Path(s)]
+        for cand in candidates:
+            if cand.is_dir():
+                for child in sorted(cand.glob("*.parquet")):
+                    rp = child.resolve()
+                    if rp not in seen:
+                        seen.add(rp)
+                        paths.append(child)
+            elif cand.exists():
+                rp = cand.resolve()
+                if rp not in seen:
+                    seen.add(rp)
+                    paths.append(cand)
+            else:
+                raise FileNotFoundError(f"parquet shard not found: {raw}")
+    if not paths:
+        raise ValueError("no parquet shards resolved from input specs")
+    return paths
+
+
+def _row_to_eval_position(row: dict[str, Any], index: int) -> EvalPosition:
+    return EvalPosition(
+        game_id=str(row.get("game_id") or f"row_{index}"),
+        month=str(row.get("month") or ""),
+        ply=int(row["ply"]),
+        fen=str(row["fen"]),
+        moves_prefix=tuple(row.get("moves_prefix") or ()),
+        clocks_prefix=tuple(float(c) for c in (row.get("clocks_prefix") or ())),
+        think_prefix=tuple(float(t) for t in (row.get("think_prefix") or ())),
+        target_move=str(row.get("target_move") or ""),
+        target_think_s=(
+            None if row.get("target_think_s") is None else float(row["target_think_s"])
+        ),
+        target_resign=bool(row.get("target_resign", False)),
+        mover_outcome=int(row["mover_outcome"]),
+        self_elo=int(row["self_elo"]),
+        opp_elo=int(row["opp_elo"]),
+        tc_base=int(row["tc_base"]),
+        tc_inc=int(row["tc_inc"]),
+        self_clock_before=(
+            None if row.get("self_clock_before") is None else float(row["self_clock_before"])
+        ),
+        opp_clock_before=(
+            None if row.get("opp_clock_before") is None else float(row["opp_clock_before"])
+        ),
+        speed=str(row["speed"]),
+        clock_band=row.get("clock_band"),
+        think_band=row.get("think_band"),
+        under_30s=row.get("under_30s"),
+        phase=str(row["phase"]),
+        venue=str(row.get("venue", "lichess")),
+        is_verified_human=bool(row.get("is_verified_human", True)),
+    )
+
+
+class Sys1ParquetDataset(Dataset[dict[str, torch.Tensor]]):
+    """Dataset supporting teacher-distilled Parquet shards, standard EvalPosition shards, or mixed."""
+
+    def __init__(
+        self,
+        shard_paths: Sequence[str | Path],
+        *,
+        max_train_month: str | None = CUTOFF_MONTH,
+        max_teacher_topk: int = MAX_TEACHER_TOPK,
+    ) -> None:
+        self.paths = resolve_shard_paths(shard_paths)
+        self.max_train_month = max_train_month
+        self.max_teacher_topk = int(max_teacher_topk)
+        self._rows: list[dict[str, Any]] = []
+
+        for path in self.paths:
+            table = pq.read_table(path)
+            if max_train_month is not None:
+                if "month" not in table.column_names:
+                    raise ValueError(
+                        f"training shard {path} is missing required 'month' column for pre-cutoff guard"
+                    )
+                for raw_month in table["month"].to_pylist():
+                    check_train_month(str(raw_month), max_train_month)
+            self._rows.extend(table.to_pylist())
+
+        if not self._rows:
+            raise ValueError("loaded dataset has 0 rows")
+
+    def __len__(self) -> int:
+        return len(self._rows)
+
+    def __getitem__(self, idx: int) -> dict[str, torch.Tensor]:
+        row = self._rows[idx]
+        pos = _row_to_eval_position(row, idx)
+        enc = encode_position(pos)
+        board_arr, temporal_arr, hist_arr, mask_arr, flip = unpack_encoded_position(enc, pos)
+
+        if isinstance(enc, dict) and "legal_mask" in enc:
+            legal_mask = np.asarray(enc["legal_mask"], dtype=np.bool_)
+        else:
+            board = chess.Board(pos.fen)
+            legal_mask = np.zeros(VOCAB_SIZE, dtype=np.bool_)
+            for mv in board.legal_moves:
+                c_uci = canonicalize_move(mv.uci(), flip)
+                m_idx = MOVE_TO_IDX.get(c_uci)
+                if m_idx is not None:
+                    legal_mask[m_idx] = True
+
+        target_move_idx = -100
+        if not pos.target_resign and pos.target_move:
+            c_target = canonicalize_move(pos.target_move, flip)
+            m_idx = MOVE_TO_IDX.get(c_target)
+            if m_idx is not None and legal_mask[m_idx]:
+                target_move_idx = int(m_idx)
+
+        wdl_target = _outcome_to_wdl_idx(row.get("mover_outcome"))
+        target_resign = 1.0 if pos.target_resign else 0.0
+
+        target_think_bin = -100
+        if not pos.target_resign and pos.target_think_s is not None:
+            t_val = float(pos.target_think_s)
+            if math.isfinite(t_val) and t_val >= 0.0:
+                target_think_bin = int(think_s_to_bin(t_val))
+
+        k = self.max_teacher_topk
+        teacher_idxs = np.zeros(k, dtype=np.int64)
+        teacher_probs = np.zeros(k, dtype=np.float32)
+        has_teacher_policy = False
+
+        raw_t_idxs = row.get("teacher_move_idxs")
+        raw_t_ucis = row.get("teacher_move_ucis")
+        raw_t_probs = row.get("teacher_move_probs")
+        if raw_t_probs and not pos.target_resign and (raw_t_idxs or raw_t_ucis):
+            kept_i: list[int] = []
+            kept_p: list[float] = []
+            if raw_t_idxs:
+                for tid, tp in zip(raw_t_idxs, raw_t_probs):
+                    if tid is None or tp is None:
+                        continue
+                    ti = int(tid)
+                    pv = float(tp)
+                    if 0 <= ti < VOCAB_SIZE and legal_mask[ti] and math.isfinite(pv) and pv > 0.0:
+                        kept_i.append(ti)
+                        kept_p.append(pv)
+                    if len(kept_i) >= k:
+                        break
+            else:
+                assert raw_t_ucis is not None
+                for t_uci, tp in zip(raw_t_ucis, raw_t_probs):
+                    if not t_uci or tp is None:
+                        continue
+                    c_uci = canonicalize_move(str(t_uci), flip)
+                    ti = MOVE_TO_IDX.get(c_uci)
+                    pv = float(tp)
+                    if ti is not None and legal_mask[ti] and math.isfinite(pv) and pv > 0.0:
+                        kept_i.append(int(ti))
+                        kept_p.append(pv)
+                    if len(kept_i) >= k:
+                        break
+            p_sum = sum(kept_p)
+            if kept_i and p_sum > 0.0:
+                for slot, (ti, pv) in enumerate(zip(kept_i, kept_p, strict=True)):
+                    teacher_idxs[slot] = ti
+                    teacher_probs[slot] = pv / p_sum
+                has_teacher_policy = True
+
+        teacher_wdl = np.full(3, 1.0 / 3.0, dtype=np.float32)
+        has_teacher_wdl = False
+        raw_t_wdl = row.get("teacher_wdl")
+        if raw_t_wdl is not None and len(raw_t_wdl) == 3:
+            w_arr = np.asarray(raw_t_wdl, dtype=np.float32)
+            if np.all(np.isfinite(w_arr)):
+                w_arr = np.maximum(w_arr, 0.0)
+                w_sum = float(w_arr.sum())
+                if w_sum > 0.0:
+                    teacher_wdl = w_arr / w_sum
+                    has_teacher_wdl = True
+
+        teacher_think_s = 0.0
+        has_teacher_think = False
+        raw_t_think = row.get("teacher_think_s")
+        if raw_t_think is not None and not pos.target_resign:
+            tv = float(raw_t_think)
+            if math.isfinite(tv) and tv >= 0.0:
+                teacher_think_s = tv
+                has_teacher_think = True
+
+        item: dict[str, torch.Tensor] = {
+            "board_feats": torch.from_numpy(board_arr),
+            "temporal_feats": torch.from_numpy(temporal_arr),
+            "legal_mask": torch.from_numpy(legal_mask),
+            "target_move_idx": torch.tensor(target_move_idx, dtype=torch.long),
+            "wdl_target": torch.tensor(wdl_target, dtype=torch.long),
+            "target_resign": torch.tensor(target_resign, dtype=torch.float32),
+            "target_think_bin": torch.tensor(target_think_bin, dtype=torch.long),
+            "teacher_move_idxs": torch.from_numpy(teacher_idxs),
+            "teacher_move_probs": torch.from_numpy(teacher_probs),
+            "has_teacher_policy": torch.tensor(has_teacher_policy, dtype=torch.bool),
+            "teacher_wdl": torch.from_numpy(teacher_wdl),
+            "has_teacher_wdl": torch.tensor(has_teacher_wdl, dtype=torch.bool),
+            "teacher_think_s": torch.tensor(teacher_think_s, dtype=torch.float32),
+            "has_teacher_think": torch.tensor(has_teacher_think, dtype=torch.bool),
+        }
+        if hist_arr is not None and mask_arr is not None:
+            item["history_feats"] = torch.from_numpy(hist_arr)
+            item["history_mask"] = torch.from_numpy(mask_arr)
+        return item
+
+
+@dataclass(slots=True, frozen=True)
+class TrainSys1Config:
+    arm: str = "fixed_gab"
+    train_shards: tuple[str, ...] = ()
+    val_parquet: str | None = None
+    out_dir: str = "runs/sys1"
+    steps: int | None = None
+    epochs: int = 1
+    batch_size: int = 64
+    grad_accum: int = 1
+    lr_muon: float = 0.02
+    lr_adam: float = 3e-4
+    min_lr_ratio: float = 0.1
+    warmup_steps: int = 100
+    weight_decay: float = 0.01
+    momentum: float = 0.95
+    grad_clip: float = 1.0
+    distill_alpha: float = 0.5
+    distill_temp: float = 1.0
+    wdl_loss_weight: float = 0.25
+    resign_loss_weight: float = 0.20
+    resign_pos_weight: float = 1.0
+    think_loss_weight: float = 0.15
+    think_teacher_weight: float = 0.5
+    ema_decay: float = 0.999
+    bf16: bool = False
+    num_workers: int = 0
+    seed: int = 0
+    device: str = "auto"
+    max_train_month: str = CUTOFF_MONTH
+    val_every: int = 100
+    save_every: int = 500
+    log_every: int = 20
+    resume: str | None = None
+    d_model: int | None = None
+    n_layers: int | None = None
+    n_heads: int | None = None
+    n_loops: int | None = None
+    min_muon_dim: int = 64
+
+    def __post_init__(self) -> None:
+        if self.arm not in _VALID_ARMS:
+            raise ValueError(f"unsupported arm {self.arm!r}; expected one of {_VALID_ARMS}")
+        if self.batch_size < 1:
+            raise ValueError(f"batch_size must be >= 1, got {self.batch_size}")
+        if self.grad_accum < 1:
+            raise ValueError(f"grad_accum must be >= 1, got {self.grad_accum}")
+        if self.epochs < 1:
+            raise ValueError(f"epochs must be >= 1, got {self.epochs}")
+        if self.steps is not None and self.steps < 1:
+            raise ValueError(f"steps must be >= 1, got {self.steps}")
+        if not (0.0 <= self.distill_alpha <= 1.0):
+            raise ValueError(f"distill_alpha must lie in [0, 1], got {self.distill_alpha}")
+        if self.distill_temp <= 0.0:
+            raise ValueError(f"distill_temp must be > 0, got {self.distill_temp}")
+        if self.resign_pos_weight <= 0.0:
+            raise ValueError(f"resign_pos_weight must be > 0, got {self.resign_pos_weight}")
+        if not (0.0 <= self.ema_decay < 1.0):
+            raise ValueError(f"ema_decay must lie in [0, 1), got {self.ema_decay}")
+        if not _MONTH_RE.match(self.max_train_month):
+            raise ValueError(f"invalid max_train_month {self.max_train_month!r}")
+
+
+def build_sys1_config(cfg: TrainSys1Config) -> Sys1Config:
+    base = Sys1Config.for_arm(cfg.arm)
+    data = asdict(base)
+    if cfg.d_model is not None:
+        data["d_model"] = int(cfg.d_model)
+        if cfg.n_heads is None and "n_heads" in data:
+            n_heads = int(data["n_heads"])
+            while n_heads > 1 and data["d_model"] % n_heads != 0:
+                n_heads -= 1
+            data["n_heads"] = n_heads
+        if "d_ff" in data and data["d_ff"] > 4 * data["d_model"]:
+            data["d_ff"] = 4 * data["d_model"]
+        if "policy_head_dim" in data and data["policy_head_dim"] > data["d_model"]:
+            data["policy_head_dim"] = data["d_model"]
+    if cfg.n_layers is not None and "n_layers" in data:
+        data["n_layers"] = int(cfg.n_layers)
+    if cfg.n_heads is not None and "n_heads" in data:
+        data["n_heads"] = int(cfg.n_heads)
+    if cfg.n_loops is not None and "n_loops" in data:
+        data["n_loops"] = int(cfg.n_loops)
+    return Sys1Config(**data)
+
+
+def compute_sys1_loss(
+    out: Any,
+    batch: dict[str, torch.Tensor],
+    *,
+    bin_centers: torch.Tensor,
+    distill_alpha: float = 0.5,
+    distill_temp: float = 1.0,
+    wdl_weight: float = 0.25,
+    resign_weight: float = 0.20,
+    resign_pos_weight: float = 1.0,
+    think_weight: float = 0.15,
+    think_teacher_weight: float = 0.5,
+) -> tuple[torch.Tensor, dict[str, float]]:
+    """Compute multi-task System-1 loss with optional sparse top-K teacher distillation."""
+    policy_logits = out.policy_logits.float()
+    wdl_logits = out.wdl_logits.float()
+    resign_logit = out.resign_logit.float().reshape(-1)
+    think_logits = out.think_logits.float()
+
+    legal_mask = batch["legal_mask"]
+    target_move_idx = batch["target_move_idx"]
+    wdl_target = batch["wdl_target"]
+    target_resign = batch["target_resign"].float().reshape(-1)
+    target_think_bin = batch["target_think_bin"]
+
+    teacher_idxs = batch["teacher_move_idxs"]
+    teacher_probs = batch["teacher_move_probs"].float()
+    has_t_policy = batch["has_teacher_policy"]
+    teacher_wdl = batch["teacher_wdl"].float()
+    has_t_wdl = batch["has_teacher_wdl"]
+    teacher_think_s = batch["teacher_think_s"].float()
+    has_t_think = batch["has_teacher_think"]
+
+    # 1. Policy move loss: hard CE + optional soft KL on legal-masked logits.
+    has_any_legal = legal_mask.any(dim=-1, keepdim=True)
+    safe_legal_mask = torch.where(has_any_legal, legal_mask, torch.ones_like(legal_mask))
+    masked_logits = policy_logits.masked_fill(~safe_legal_mask, -1e9)
+
+    valid_hard_move = target_move_idx >= 0
+    ce_per_row = F.cross_entropy(
+        masked_logits,
+        target_move_idx,
+        ignore_index=-100,
+        reduction="none",
+    )
+
+    temp = float(distill_temp)
+    log_q_t = F.log_softmax(masked_logits / temp, dim=-1)
+    gathered_log_q = log_q_t.gather(1, teacher_idxs.clamp(0, VOCAB_SIZE - 1))
+    t_probs_safe = teacher_probs.clamp_min(0.0)
+    kl_terms = torch.where(
+        t_probs_safe > 0.0,
+        t_probs_safe * (torch.log(t_probs_safe.clamp_min(1e-12)) - gathered_log_q),
+        torch.zeros_like(t_probs_safe),
+    )
+    kl_per_row = kl_terms.sum(dim=-1) * (temp * temp)
+
+    use_soft_move = has_t_policy & (distill_alpha > 0.0) & has_any_legal.squeeze(-1)
+    both_move = valid_hard_move & use_soft_move
+    hard_only_move = valid_hard_move & (~use_soft_move)
+    soft_only_move = (~valid_hard_move) & use_soft_move
+
+    move_per_row = torch.zeros_like(ce_per_row)
+    move_per_row = torch.where(
+        both_move,
+        (1.0 - distill_alpha) * ce_per_row + distill_alpha * kl_per_row,
+        move_per_row,
+    )
+    move_per_row = torch.where(hard_only_move, ce_per_row, move_per_row)
+    move_per_row = torch.where(soft_only_move, kl_per_row, move_per_row)
+
+    active_move = valid_hard_move | use_soft_move
+    if bool(active_move.any()):
+        move_loss = move_per_row[active_move].mean()
+    else:
+        move_loss = policy_logits.sum() * 0.0
+
+    # 2. WDL loss: hard CE on mover_outcome + optional KL on teacher_wdl.
+    valid_hard_wdl = wdl_target >= 0
+    wdl_ce_per_row = F.cross_entropy(
+        wdl_logits,
+        wdl_target,
+        ignore_index=-100,
+        reduction="none",
+    )
+    log_q_wdl = F.log_softmax(wdl_logits, dim=-1)
+    t_wdl_safe = teacher_wdl.clamp_min(0.0)
+    wdl_kl_per_row = torch.where(
+        t_wdl_safe > 0.0,
+        t_wdl_safe * (torch.log(t_wdl_safe.clamp_min(1e-12)) - log_q_wdl),
+        torch.zeros_like(t_wdl_safe),
+    ).sum(dim=-1)
+
+    use_soft_wdl = has_t_wdl & (distill_alpha > 0.0)
+    wdl_per_row = torch.zeros_like(wdl_ce_per_row)
+    wdl_per_row = torch.where(
+        valid_hard_wdl & use_soft_wdl,
+        (1.0 - distill_alpha) * wdl_ce_per_row + distill_alpha * wdl_kl_per_row,
+        wdl_per_row,
+    )
+    wdl_per_row = torch.where(valid_hard_wdl & (~use_soft_wdl), wdl_ce_per_row, wdl_per_row)
+    wdl_per_row = torch.where((~valid_hard_wdl) & use_soft_wdl, wdl_kl_per_row, wdl_per_row)
+
+    active_wdl = valid_hard_wdl | use_soft_wdl
+    if bool(active_wdl.any()):
+        wdl_loss = wdl_per_row[active_wdl].mean()
+    else:
+        wdl_loss = wdl_logits.sum() * 0.0
+
+    # 3. Resign loss: BCEWithLogitsLoss with configurable pos_weight.
+    pos_w = torch.tensor(float(resign_pos_weight), dtype=torch.float32, device=resign_logit.device)
+    resign_loss = F.binary_cross_entropy_with_logits(
+        resign_logit,
+        target_resign,
+        pos_weight=pos_w,
+    )
+
+    # 4. Think-time loss: CE on discrete think bins + optional Huber on teacher_think_s.
+    valid_hard_think = target_think_bin >= 0
+    if bool(valid_hard_think.any()):
+        think_ce = F.cross_entropy(think_logits, target_think_bin, ignore_index=-100)
+    else:
+        think_ce = think_logits.sum() * 0.0
+
+    if bool(has_t_think.any()) and think_teacher_weight > 0.0:
+        think_probs = F.softmax(think_logits, dim=-1)
+        pred_think_s = (think_probs * bin_centers.to(think_probs.device, think_probs.dtype)).sum(dim=-1)
+        think_soft = F.huber_loss(
+            torch.log1p(pred_think_s[has_t_think].clamp_min(0.0)),
+            torch.log1p(teacher_think_s[has_t_think].clamp_min(0.0)),
+            delta=1.0,
+        )
+        think_loss = think_ce + float(think_teacher_weight) * think_soft
+    else:
+        think_soft = think_logits.sum() * 0.0
+        think_loss = think_ce
+
+    total = (
+        move_loss
+        + float(wdl_weight) * wdl_loss
+        + float(resign_weight) * resign_loss
+        + float(think_weight) * think_loss
+    )
+
+    with torch.no_grad():
+        top1_acc = 0.0
+        if bool(valid_hard_move.any()):
+            preds = masked_logits[valid_hard_move].argmax(dim=-1)
+            top1_acc = float((preds == target_move_idx[valid_hard_move]).float().mean().item())
+        hard_ce_mean = float(ce_per_row[valid_hard_move].mean().item()) if bool(valid_hard_move.any()) else 0.0
+        kl_mean = float(kl_per_row[use_soft_move].mean().item()) if bool(use_soft_move.any()) else 0.0
+
+    metrics = {
+        "loss": float(total.detach().item()),
+        "move_loss": float(move_loss.detach().item()),
+        "move_ce": hard_ce_mean,
+        "move_kl": kl_mean,
+        "wdl_loss": float(wdl_loss.detach().item()),
+        "resign_loss": float(resign_loss.detach().item()),
+        "think_loss": float(think_loss.detach().item()),
+        "think_soft": float(think_soft.detach().item()),
+        "top1": top1_acc,
+    }
+    return total, metrics
+
+
+def _cosine_lr_multiplier(step: int, total_steps: int, warmup_steps: int, min_ratio: float) -> float:
+    if total_steps <= 1:
+        return 1.0
+    eff_warmup = min(warmup_steps, max(1, total_steps // 10))
+    if step < eff_warmup:
+        return float(step + 1) / float(max(1, eff_warmup))
+    progress = float(step - eff_warmup) / float(max(1, total_steps - eff_warmup))
+    progress = min(max(progress, 0.0), 1.0)
+    cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
+    return min_ratio + (1.0 - min_ratio) * cosine
+
+
+def _apply_lr_schedule(
+    optimizer: NorMuonAdamW,
+    step: int,
+    total_steps: int,
+    warmup_steps: int,
+    min_ratio: float,
+) -> float:
+    mult = _cosine_lr_multiplier(step, total_steps, warmup_steps, min_ratio)
+    for group in optimizer.param_groups:
+        base_lr = float(group.get("base_lr", group["lr"]))
+        group["lr"] = base_lr * mult
+    return mult
+
+
+def _move_batch_to_device(batch: dict[str, torch.Tensor], device: torch.device) -> dict[str, torch.Tensor]:
+    return {k: v.to(device, non_blocking=(device.type == "cuda")) for k, v in batch.items()}
+
+
+def _forward_model(
+    model: PonderSys1Model,
+    batch: dict[str, torch.Tensor],
+    *,
+    use_bf16: bool,
+    device: torch.device,
+) -> Any:
+    hist = batch.get("history_feats")
+    mask = batch.get("history_mask")
+    if use_bf16 and device.type == "cuda":
+        with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+            return model(
+                batch["board_feats"],
+                batch["temporal_feats"],
+                history_feats=hist,
+                history_mask=mask,
+            )
+    return model(
+        batch["board_feats"],
+        batch["temporal_feats"],
+        history_feats=hist,
+        history_mask=mask,
+    )
+
+
+@torch.no_grad()
+def evaluate_sys1(
+    model: PonderSys1Model,
+    loader: DataLoader[dict[str, torch.Tensor]],
+    *,
+    device: torch.device,
+    bin_centers: torch.Tensor,
+    cfg: TrainSys1Config,
+) -> dict[str, float]:
+    was_training = model.training
+    model.eval()
+
+    total_loss = 0.0
+    total_move_ce = 0.0
+    total_wdl = 0.0
+    total_resign = 0.0
+    total_think = 0.0
+    n_move = 0
+    n_top1 = 0
+    n_top3 = 0
+    n_batches = 0
+    n_rows = 0
+
+    for raw_batch in loader:
+        batch = _move_batch_to_device(raw_batch, device)
+        out = _forward_model(model, batch, use_bf16=cfg.bf16, device=device)
+        loss, metrics = compute_sys1_loss(
+            out,
+            batch,
+            bin_centers=bin_centers,
+            distill_alpha=0.0,
+            distill_temp=1.0,
+            wdl_weight=cfg.wdl_loss_weight,
+            resign_weight=cfg.resign_loss_weight,
+            resign_pos_weight=cfg.resign_pos_weight,
+            think_weight=cfg.think_loss_weight,
+            think_teacher_weight=0.0,
+        )
+        bs = int(batch["board_feats"].shape[0])
+        n_rows += bs
+        n_batches += 1
+        total_loss += float(loss.item())
+        total_move_ce += metrics["move_ce"]
+        total_wdl += metrics["wdl_loss"]
+        total_resign += metrics["resign_loss"]
+        total_think += metrics["think_loss"]
+
+        valid_move = batch["target_move_idx"] >= 0
+        if bool(valid_move.any()):
+            legal_mask = batch["legal_mask"][valid_move]
+            logits = out.policy_logits.float()[valid_move].masked_fill(~legal_mask, -1e9)
+            targets = batch["target_move_idx"][valid_move]
+            top3 = logits.topk(k=min(3, logits.shape[-1]), dim=-1).indices
+            n_move += int(targets.numel())
+            n_top1 += int((top3[:, 0] == targets).sum().item())
+            n_top3 += int((top3 == targets.unsqueeze(-1)).any(dim=-1).sum().item())
+
+    if was_training:
+        model.train()
+
+    denom = max(1, n_batches)
+    return {
+        "val_loss": total_loss / denom,
+        "val_move_ce": total_move_ce / denom,
+        "val_wdl_loss": total_wdl / denom,
+        "val_resign_loss": total_resign / denom,
+        "val_think_loss": total_think / denom,
+        "val_top1": float(n_top1 / max(1, n_move)),
+        "val_top3": float(n_top3 / max(1, n_move)),
+        "val_positions": float(n_rows),
+    }
+
+
+def save_training_checkpoint(
+    path: Path,
+    *,
+    model: PonderSys1Model,
+    optimizer: NorMuonAdamW,
+    ema: ModelEMA,
+    cfg: TrainSys1Config,
+    step: int,
+    epoch: int,
+    best_val_loss: float,
+    metrics: dict[str, Any] | None = None,
+) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    model_cfg = (
+        model.config.to_dict()
+        if hasattr(model.config, "to_dict")
+        else asdict(model.config)
+    )
+    payload = {
+        "config": model_cfg,
+        "state_dict": {k: v.detach().cpu() for k, v in model.state_dict().items()},
+        "ema": ema.ema_state_dict(model),
+        "ema_tracker": ema.state_dict(),
+        "optimizer": optimizer.state_dict(),
+        "step": int(step),
+        "epoch": int(epoch),
+        "best_val_loss": float(best_val_loss),
+        "train_config": asdict(cfg),
+        "metadata": {
+            "arm": cfg.arm,
+            "step": int(step),
+            "epoch": int(epoch),
+            "max_train_month": cfg.max_train_month,
+            "metrics": dict(metrics or {}),
+        },
+    }
+    torch.save(payload, path)
+    return path
+
+
+def _append_jsonl(path: Path, record: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record, sort_keys=True) + "\n")
+
+
+def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
+    """Run multi-task System-1 training and distillation."""
+    if not cfg.train_shards:
+        raise ValueError("train_shards must be non-empty")
+
+    torch.manual_seed(cfg.seed)
+    np.random.seed(cfg.seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(cfg.seed)
+
+    if cfg.device == "auto":
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    else:
+        device = torch.device(cfg.device)
+
+    out_dir = Path(cfg.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    metrics_path = out_dir / "metrics.jsonl"
+
+    train_ds = Sys1ParquetDataset(
+        cfg.train_shards,
+        max_train_month=cfg.max_train_month,
+    )
+    train_gen = torch.Generator()
+    train_gen.manual_seed(cfg.seed)
+    train_loader = DataLoader(
+        train_ds,
+        batch_size=cfg.batch_size,
+        shuffle=True,
+        num_workers=cfg.num_workers,
+        pin_memory=(device.type == "cuda"),
+        generator=train_gen,
+    )
+
+    val_loader: DataLoader[dict[str, torch.Tensor]] | None = None
+    if cfg.val_parquet is not None:
+        val_ds = Sys1ParquetDataset([cfg.val_parquet], max_train_month=None)
+        val_loader = DataLoader(
+            val_ds,
+            batch_size=cfg.batch_size,
+            shuffle=False,
+            num_workers=cfg.num_workers,
+            pin_memory=(device.type == "cuda"),
+        )
+
+    model_cfg = build_sys1_config(cfg)
+    model = PonderSys1Model(model_cfg).to(device)
+    optimizer = NorMuonAdamW.from_model(
+        model,
+        lr_muon=cfg.lr_muon,
+        lr_adam=cfg.lr_adam,
+        momentum=cfg.momentum,
+        weight_decay=cfg.weight_decay,
+        min_muon_dim=cfg.min_muon_dim,
+        use_bf16=(cfg.bf16 and device.type == "cuda"),
+    )
+    ema = ModelEMA(model, decay=cfg.ema_decay, device=device)
+
+    start_step = 0
+    start_epoch = 0
+    best_val_loss = float("inf")
+
+    if cfg.resume is not None:
+        ckpt = torch.load(Path(cfg.resume), map_location=device, weights_only=False)
+        model.load_state_dict(ckpt["state_dict"])
+        if "optimizer" in ckpt:
+            optimizer.load_state_dict(ckpt["optimizer"])
+        if "ema_tracker" in ckpt:
+            ema.load_state_dict(ckpt["ema_tracker"])
+        elif "ema" in ckpt and isinstance(ckpt["ema"], dict):
+            ema.shadow = {
+                k: v.to(device=device, dtype=torch.float32 if v.is_floating_point() else v.dtype)
+                for k, v in ckpt["ema"].items()
+            }
+        start_step = int(ckpt.get("step", 0))
+        start_epoch = int(ckpt.get("epoch", 0))
+        best_val_loss = float(ckpt.get("best_val_loss", float("inf")))
+
+    micro_per_epoch = max(1, len(train_loader))
+    steps_per_epoch = max(1, math.ceil(micro_per_epoch / cfg.grad_accum))
+    target_steps = int(cfg.steps) if cfg.steps is not None else int(cfg.epochs * steps_per_epoch)
+    bin_centers = torch.as_tensor(THINK_BIN_CENTERS, dtype=torch.float32, device=device)
+    if bin_centers.shape != (THINK_BINS,):
+        raise ValueError(f"expected THINK_BIN_CENTERS shape ({THINK_BINS},), got {tuple(bin_centers.shape)}")
+
+    model.train()
+    optimizer.zero_grad(set_to_none=True)
+
+    global_step = start_step
+    epoch = start_epoch
+    accum_count = 0
+    history: list[dict[str, float]] = []
+    last_val_metrics: dict[str, float] = {}
+    t_start = time.monotonic()
+
+    accum_loss = 0.0
+    accum_move = 0.0
+    accum_ce = 0.0
+    accum_kl = 0.0
+    accum_wdl = 0.0
+    accum_resign = 0.0
+    accum_think = 0.0
+    accum_top1 = 0.0
+
+    while global_step < target_steps:
+        epoch += 1
+        for raw_batch in train_loader:
+            if global_step >= target_steps:
+                break
+            batch = _move_batch_to_device(raw_batch, device)
+            out = _forward_model(model, batch, use_bf16=cfg.bf16, device=device)
+            loss, m = compute_sys1_loss(
+                out,
+                batch,
+                bin_centers=bin_centers,
+                distill_alpha=cfg.distill_alpha,
+                distill_temp=cfg.distill_temp,
+                wdl_weight=cfg.wdl_loss_weight,
+                resign_weight=cfg.resign_loss_weight,
+                resign_pos_weight=cfg.resign_pos_weight,
+                think_weight=cfg.think_loss_weight,
+                think_teacher_weight=cfg.think_teacher_weight,
+            )
+            (loss / cfg.grad_accum).backward()
+
+            accum_count += 1
+            accum_loss += m["loss"]
+            accum_move += m["move_loss"]
+            accum_ce += m["move_ce"]
+            accum_kl += m["move_kl"]
+            accum_wdl += m["wdl_loss"]
+            accum_resign += m["resign_loss"]
+            accum_think += m["think_loss"]
+            accum_top1 += m["top1"]
+
+            if accum_count < cfg.grad_accum:
+                continue
+
+            lr_mult = _apply_lr_schedule(
+                optimizer,
+                global_step,
+                target_steps,
+                cfg.warmup_steps,
+                cfg.min_lr_ratio,
+            )
+            if cfg.grad_clip > 0.0:
+                nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
+            optimizer.step()
+            optimizer.zero_grad(set_to_none=True)
+            ema.update(model)
+
+            global_step += 1
+            inv = 1.0 / float(accum_count)
+            step_record = {
+                "step": float(global_step),
+                "epoch": float(epoch),
+                "loss": accum_loss * inv,
+                "move_loss": accum_move * inv,
+                "move_ce": accum_ce * inv,
+                "move_kl": accum_kl * inv,
+                "wdl_loss": accum_wdl * inv,
+                "resign_loss": accum_resign * inv,
+                "think_loss": accum_think * inv,
+                "top1": accum_top1 * inv,
+                "lr_mult": lr_mult,
+                "elapsed_s": time.monotonic() - t_start,
+            }
+            history.append(step_record)
+
+            accum_count = 0
+            accum_loss = 0.0
+            accum_move = 0.0
+            accum_ce = 0.0
+            accum_kl = 0.0
+            accum_wdl = 0.0
+            accum_resign = 0.0
+            accum_think = 0.0
+            accum_top1 = 0.0
+
+            if cfg.log_every > 0 and (global_step % cfg.log_every == 0 or global_step == 1 or global_step == target_steps):
+                _append_jsonl(metrics_path, {"event": "train", **step_record})
+
+            if val_loader is not None and cfg.val_every > 0 and (
+                global_step % cfg.val_every == 0 or global_step == target_steps
+            ):
+                with ema.swap_in(model):
+                    last_val_metrics = evaluate_sys1(
+                        model,
+                        val_loader,
+                        device=device,
+                        bin_centers=bin_centers,
+                        cfg=cfg,
+                    )
+                _append_jsonl(
+                    metrics_path,
+                    {"event": "val", "step": global_step, "epoch": epoch, **last_val_metrics},
+                )
+                if last_val_metrics["val_loss"] < best_val_loss:
+                    best_val_loss = last_val_metrics["val_loss"]
+                    save_training_checkpoint(
+                        out_dir / "best.pt",
+                        model=model,
+                        optimizer=optimizer,
+                        ema=ema,
+                        cfg=cfg,
+                        step=global_step,
+                        epoch=epoch,
+                        best_val_loss=best_val_loss,
+                        metrics=last_val_metrics,
+                    )
+
+            if cfg.save_every > 0 and global_step % cfg.save_every == 0:
+                save_training_checkpoint(
+                    out_dir / f"step_{global_step:06d}.pt",
+                    model=model,
+                    optimizer=optimizer,
+                    ema=ema,
+                    cfg=cfg,
+                    step=global_step,
+                    epoch=epoch,
+                    best_val_loss=best_val_loss,
+                    metrics=step_record,
+                )
+
+    # Flush any partial grad accumulation step if the dataset was smaller than grad_accum.
+    if accum_count > 0 and global_step < target_steps:
+        if cfg.grad_clip > 0.0:
+            nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
+        optimizer.step()
+        optimizer.zero_grad(set_to_none=True)
+        ema.update(model)
+        global_step += 1
+
+    latest_path = save_training_checkpoint(
+        out_dir / "latest.pt",
+        model=model,
+        optimizer=optimizer,
+        ema=ema,
+        cfg=cfg,
+        step=global_step,
+        epoch=epoch,
+        best_val_loss=best_val_loss,
+        metrics=last_val_metrics or (history[-1] if history else {}),
+    )
+    best_path = out_dir / "best.pt"
+    if not best_path.exists():
+        save_training_checkpoint(
+            best_path,
+            model=model,
+            optimizer=optimizer,
+            ema=ema,
+            cfg=cfg,
+            step=global_step,
+            epoch=epoch,
+            best_val_loss=best_val_loss,
+            metrics=last_val_metrics or (history[-1] if history else {}),
+        )
+
+    param_count = (
+        int(model.count_parameters())
+        if hasattr(model, "count_parameters")
+        else sum(p.numel() for p in model.parameters())
+    )
+    summary = {
+        "arm": cfg.arm,
+        "steps": global_step,
+        "epochs": epoch,
+        "n_params": param_count,
+        "train_rows": len(train_ds),
+        "initial_loss": history[0]["loss"] if history else None,
+        "final_loss": history[-1]["loss"] if history else None,
+        "best_val_loss": best_val_loss if math.isfinite(best_val_loss) else None,
+        "val_metrics": last_val_metrics,
+        "latest_checkpoint": str(latest_path),
+        "best_checkpoint": str(best_path),
+        "metrics_path": str(metrics_path),
+        "history": history,
+    }
+    (out_dir / "summary.json").write_text(
+        json.dumps({k: v for k, v in summary.items() if k != "history"}, indent=2, sort_keys=True),
+        encoding="utf-8",
+    )
+    return summary
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Train or distill a Ponder System-1 model with NorMuonAdamW + EMA."
+    )
+    parser.add_argument("--arm", choices=_VALID_ARMS, default="fixed_gab")
+    parser.add_argument("--train-shards", nargs="+", required=True)
+    parser.add_argument("--val-parquet", default=None)
+    parser.add_argument("--out-dir", required=True)
+    parser.add_argument("--steps", type=int, default=None)
+    parser.add_argument("--epochs", type=int, default=1)
+    parser.add_argument("--batch-size", type=int, default=64)
+    parser.add_argument("--grad-accum", type=int, default=1)
+    parser.add_argument("--lr-muon", type=float, default=0.02)
+    parser.add_argument("--lr-adam", type=float, default=3e-4)
+    parser.add_argument("--min-lr-ratio", type=float, default=0.1)
+    parser.add_argument("--warmup-steps", type=int, default=100)
+    parser.add_argument("--weight-decay", type=float, default=0.01)
+    parser.add_argument("--momentum", type=float, default=0.95)
+    parser.add_argument("--grad-clip", type=float, default=1.0)
+    parser.add_argument("--distill-alpha", type=float, default=0.5)
+    parser.add_argument("--distill-temp", type=float, default=1.0)
+    parser.add_argument("--wdl-loss-weight", type=float, default=0.25)
+    parser.add_argument("--resign-loss-weight", type=float, default=0.20)
+    parser.add_argument("--resign-pos-weight", type=float, default=1.0)
+    parser.add_argument("--think-loss-weight", type=float, default=0.15)
+    parser.add_argument("--think-teacher-weight", type=float, default=0.5)
+    parser.add_argument("--ema-decay", type=float, default=0.999)
+    parser.add_argument("--bf16", action="store_true")
+    parser.add_argument("--num-workers", type=int, default=0)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--device", default="auto")
+    parser.add_argument("--max-train-month", default=CUTOFF_MONTH)
+    parser.add_argument("--val-every", type=int, default=100)
+    parser.add_argument("--save-every", type=int, default=500)
+    parser.add_argument("--log-every", type=int, default=20)
+    parser.add_argument("--resume", default=None)
+    parser.add_argument("--d-model", type=int, default=None)
+    parser.add_argument("--n-layers", type=int, default=None)
+    parser.add_argument("--n-heads", type=int, default=None)
+    parser.add_argument("--n-loops", type=int, default=None)
+    parser.add_argument("--min-muon-dim", type=int, default=64)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_arg_parser().parse_args(argv)
+    cfg = TrainSys1Config(
+        arm=args.arm,
+        train_shards=tuple(args.train_shards),
+        val_parquet=args.val_parquet,
+        out_dir=args.out_dir,
+        steps=args.steps,
+        epochs=args.epochs,
+        batch_size=args.batch_size,
+        grad_accum=args.grad_accum,
+        lr_muon=args.lr_muon,
+        lr_adam=args.lr_adam,
+        min_lr_ratio=args.min_lr_ratio,
+        warmup_steps=args.warmup_steps,
+        weight_decay=args.weight_decay,
+        momentum=args.momentum,
+        grad_clip=args.grad_clip,
+        distill_alpha=args.distill_alpha,
+        distill_temp=args.distill_temp,
+        wdl_loss_weight=args.wdl_loss_weight,
+        resign_loss_weight=args.resign_loss_weight,
+        resign_pos_weight=args.resign_pos_weight,
+        think_loss_weight=args.think_loss_weight,
+        think_teacher_weight=args.think_teacher_weight,
+        ema_decay=args.ema_decay,
+        bf16=args.bf16,
+        num_workers=args.num_workers,
+        seed=args.seed,
+        device=args.device,
+        max_train_month=args.max_train_month,
+        val_every=args.val_every,
+        save_every=args.save_every,
+        log_every=args.log_every,
+        resume=args.resume,
+        d_model=args.d_model,
+        n_layers=args.n_layers,
+        n_heads=args.n_heads,
+        n_loops=args.n_loops,
+        min_muon_dim=args.min_muon_dim,
+    )
+    summary = train_sys1(cfg)
+    print(
+        json.dumps(
+            {k: v for k, v in summary.items() if k != "history"},
+            indent=2,
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
