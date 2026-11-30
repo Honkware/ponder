@@ -119,11 +119,19 @@ print(f"LAUNCHED pid={{proc.pid}}", flush=True)
 
     offset = max(0, int(start_offset))
     t0 = time.monotonic()
+    last_ping = t0
     consecutive_err = 0
     tmp_log = Path(f"/tmp/colab_detached_{session}_{job_name}.log")
     tmp_rc = Path(f"/tmp/colab_detached_{session}_{job_name}.rc")
 
     while True:
+        if time.monotonic() - last_ping >= 180.0:
+            try:
+                _run_exec(config, session, "print('ok')", timeout=20)
+            except subprocess.TimeoutExpired:
+                pass
+            last_ping = time.monotonic()
+
         tmp_log.unlink(missing_ok=True)
         tmp_rc.unlink(missing_ok=True)
         try:
