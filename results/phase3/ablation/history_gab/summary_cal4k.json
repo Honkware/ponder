@@ -1,0 +1,40 @@
+{
+  "adapter_name": "ponder_sys1_history_gab",
+  "device": "cuda",
+  "elapsed_s": 12.378,
+  "gpu": {
+    "cuda_available": true,
+    "device_name": "Tesla T4",
+    "platform": "Linux-6.6.159+-x86_64-with-glibc2.39",
+    "python": "3.13.16",
+    "torch_version": "2.14.1+cu130",
+    "vram_total_mb": 14912.7
+  },
+  "input": "/content/data/phase1_cal_4k.parquet",
+  "load_s": 1.434,
+  "metrics": {
+    "n_games": 4235,
+    "n_move_positions": 3900,
+    "n_positions": 4300,
+    "nll": 2.0191136824029443,
+    "resign_f1": 0.19193857965451058,
+    "resign_precision": 0.4132231404958678,
+    "resign_recall": 0.125,
+    "think_mae": 8.255810784539491,
+    "think_median_ae": 3.998093468790297,
+    "think_pearson_r": 0.5197404650212599,
+    "think_spearman_rho": 0.7267446248133993,
+    "top1": 0.39384615384615385,
+    "top3": 0.6541025641025641,
+    "top5": 0.7723076923076924,
+    "wdl_acc": 0.6632558139534884,
+    "wdl_auc": 0.7879243077190357,
+    "wdl_brier": 0.1779047582731563,
+    "wdl_logloss": 0.6794682572621326
+  },
+  "model": "ponder_sys1",
+  "n_scored": 4300,
+  "output": "/content/out/ablation/history_gab/preds_cal4k.parquet",
+  "peak_vram_mb": 744.4,
+  "positions_per_sec": 347.4
+}

@@ -1,0 +1,40 @@
+{
+  "adapter_name": "ponder_sys1_fixed_gab",
+  "device": "cuda",
+  "elapsed_s": 2.425,
+  "gpu": {
+    "cuda_available": true,
+    "device_name": "NVIDIA A100-SXM4-40GB",
+    "platform": "Linux-6.6.159+-x86_64-with-glibc2.39",
+    "python": "3.13.16",
+    "torch_version": "2.14.1+cu130",
+    "vram_total_mb": 40441.4
+  },
+  "input": "/content/data/phase1_elite_2600.parquet",
+  "load_s": 1.32,
+  "metrics": {
+    "n_games": 1277,
+    "n_move_positions": 1277,
+    "n_positions": 1277,
+    "nll": 2.0706120106497705,
+    "resign_f1": 0.0,
+    "resign_precision": 0.0,
+    "resign_recall": 0.0,
+    "think_mae": 1.2926086784484099,
+    "think_median_ae": 0.6933290826638034,
+    "think_pearson_r": 0.5567098053907911,
+    "think_spearman_rho": 0.586344006391766,
+    "top1": 0.3711824588880188,
+    "top3": 0.6342991386061081,
+    "top5": 0.7517619420516837,
+    "wdl_acc": 0.6483946750195771,
+    "wdl_auc": 0.7660889959537237,
+    "wdl_brier": 0.1849795841407538,
+    "wdl_logloss": 0.7191136432943251
+  },
+  "model": "ponder_sys1",
+  "n_scored": 1277,
+  "output": "/content/out/ablation/fixed_gab/preds_elite2600.parquet",
+  "peak_vram_mb": 750.7,
+  "positions_per_sec": 526.65
+}
