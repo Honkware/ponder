@@ -12,7 +12,7 @@ from ponder.eval.metrics import (
     EvalSummary,
     paired_cluster_ci,
     score_positions,
-    stratified_summary,
+    stratify_scores,
     summarize_scores,
 )
 from ponder.schema import CUTOFF_MONTH, EvalPosition, Prediction, read_positions_parquet
@@ -85,7 +85,7 @@ def analyze_models(
 
         scores = score_positions(aligned_pos, aligned_pred)
         overall = summarize_scores(scores)
-        strata = stratified_summary(aligned_pos, scores)
+        strata = stratify_scores(aligned_pos, scores)
         move_pos = [p for p in aligned_pos if not p.target_resign]
         move_pred = [pr for p, pr in zip(aligned_pos, aligned_pred, strict=True) if not p.target_resign]
         mhpd = mhpd_error(move_pos, move_pred, alpha=0.80) if move_pos else None
@@ -96,7 +96,8 @@ def analyze_models(
         report["models"][name] = {
             "n_scored": len(aligned_pos),
             "overall": overall.to_dict(),
-            "mhpd_err_80_pp": mhpd,
+            "mhpd_err_80_pp": None if mhpd is None else mhpd.abs_error_pp,
+            "mhpd_signed_80_pp": None if mhpd is None else mhpd.signed_error_pp,
             "strata": {
                 axis: {k: v.to_dict() for k, v in buckets.items()}
                 for axis, buckets in strata.items()
@@ -116,12 +117,13 @@ def analyze_models(
                 continue
             a_scores = [anchor_map[k] for k in shared_keys]
             b_scores = [m_map[k] for k in shared_keys]
-            top1_ci = paired_cluster_ci(a_scores, b_scores, metric="top1", n_boot=500, seed=seed)
-            nll_ci = paired_cluster_ci(a_scores, b_scores, metric="nll", n_boot=500, seed=seed)
+            # paired_cluster_ci(b, a) computes (model - anchor)
+            top1_ci = paired_cluster_ci(b_scores, a_scores, metric="top1", n_boot=500, seed=seed)
+            nll_ci = paired_cluster_ci(b_scores, a_scores, metric="nll", n_boot=500, seed=seed)
             report["paired_vs_anchors"][anchor][name] = {
                 "n_shared": len(shared_keys),
-                "top1_delta": top1_ci,
-                "nll_delta": nll_ci,
+                "top1_delta": {"mean": top1_ci.mean, "lo": top1_ci.lo, "hi": top1_ci.hi},
+                "nll_delta": {"mean": nll_ci.mean, "lo": nll_ci.lo, "hi": nll_ci.hi},
             }
 
     lines = [
@@ -178,8 +180,8 @@ def analyze_models(
                 n = c["nll_delta"]
                 lines.append(
                     f"| {name} | {c['n_shared']} | "
-                    f"{t['delta'] * 100.0:+.2f} [{t['ci_low'] * 100.0:+.2f}, {t['ci_high'] * 100.0:+.2f}] | "
-                    f"{n['delta']:+.4f} [{n['ci_low']:+.4f}, {n['ci_high']:+.4f}] |"
+                    f"{t['mean'] * 100.0:+.2f} [{t['lo'] * 100.0:+.2f}, {t['hi'] * 100.0:+.2f}] | "
+                    f"{n['mean']:+.4f} [{n['lo']:+.4f}, {n['hi']:+.4f}] |"
                 )
             lines.append("")
 

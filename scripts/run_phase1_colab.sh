@@ -25,7 +25,7 @@ colab status -s "$SESSION"
 colab upload -s "$SESSION" /tmp/ponder.tar.gz /content/ponder.tar.gz
 colab upload -s "$SESSION" "$EVAL_PARQUET" /content/phase1_eval.parquet
 
-colab exec -s "$SESSION" <<'PY'
+colab exec -s "$SESSION" --timeout 600 <<'PY'
 import os, subprocess
 subprocess.run("mkdir -p /content/ponder && tar -xzf /content/ponder.tar.gz -C /content/ponder", shell=True, check=True)
 subprocess.run("pip install -q -e /content/ponder", shell=True, check=True)
@@ -46,7 +46,7 @@ fi
 
 for model in $MODELS; do
   echo "[run_phase1_colab] scoring $model..." >&2
-  colab exec -s "$SESSION" <<PY
+  colab exec -s "$SESSION" --timeout 1800 <<PY
 import os, subprocess
 env = os.environ.copy()
 tok_path = "/root/.cache/huggingface/token"
