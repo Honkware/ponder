@@ -79,11 +79,10 @@ def _build_hpd_samples_from_sys2(
         meta = ds.metadata[i]
         samples.append(
             HpdSample(
+                move_ucis=tuple(moves),
                 prior_probs=q,
                 features=phi,
                 target_idx=t_idx,
-                move_classes=tuple(move_classes[m] for m in moves),
-                cpls=tuple(cpls[m] for m in moves),
                 elo_band=hpd_elo_band(int(meta["self_elo"])),
                 speed_group=coarse_speed(str(meta["speed"])),
             )
@@ -285,7 +284,7 @@ def main() -> int:
 
     hpd: HpdInfoProjector | None = None
     if args.hpd_in_json is not None and args.hpd_in_json.exists():
-        hpd = HpdInfoProjector.load(args.hpd_in_json)
+        hpd = HpdInfoProjector.load_json(args.hpd_in_json)
     elif args.hpd_fit_sys2_parquet is not None:
         fit_ds = load_sys2_dataset(args.hpd_fit_sys2_parquet)
         # Enforce strict pre-cutoff on HPD fit shard.
@@ -297,12 +296,12 @@ def main() -> int:
             model, fit_ds, keep_horizons=(True, True, True, True), device=args.device
         )
         fit_samples = _build_hpd_samples_from_sys2(fit_ds, fit_probs)
-        hpd = HpdInfoProjector(l2_reg=0.05, hpd_weight=25.0, min_cohort_size=250)
+        hpd = HpdInfoProjector(l2_reg=0.05, w_hpd=25.0, min_cohort_samples=250)
         fit_report = hpd.fit(fit_samples)
         print(f"[eval_sys2] fitted HpdInfoProjector on {len(fit_samples)} pre-cutoff samples ({len(hpd.cohort_thetas)} cohorts)", flush=True)
         if args.hpd_out_json is not None:
             args.hpd_out_json.parent.mkdir(parents=True, exist_ok=True)
-            hpd.save(args.hpd_out_json)
+            hpd.save_json(args.hpd_out_json)
 
     base_scores = score_positions(aligned_pos, base_preds)
     base_summary = summarize_scores(base_scores)

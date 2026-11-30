@@ -132,18 +132,10 @@ class Sys2RerankedAdapter(BaseAdapter):
             and ex.cpls is not None
             and sf_res is not None
         ):
-            deepest_h = max(
-                h for h, keep in zip(self.horizons, self.keep_horizons, strict=True) if keep
-            )
-            deep_evals = sf_res.by_horizon.get(deepest_h, {})
-            if deep_evals:
-                best_wdl = max(c.wdl_expected for c in deep_evals.values())
-                wp_drops = {
-                    m: max(0.0, best_wdl - deep_evals[m].wdl_expected) if m in deep_evals else 0.0
-                    for m in valid_moves
-                }
-            else:
-                wp_drops = {m: 0.0 for m in valid_moves}
+            wp_drops = {
+                m: float(sf_res.annotations[m].wp_drop) if m in sf_res.annotations else 0.0
+                for m in valid_moves
+            }
             move_classes = {m: ex.move_classes[i] or "good" for i, m in enumerate(valid_moves)}
             cpls = {m: float(ex.cpls[i]) for i, m in enumerate(valid_moves)}
             piece_drops = {
