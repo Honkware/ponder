@@ -143,6 +143,7 @@ ADAPTER_REGISTRY: dict[str, tuple[str, str, dict[str, Any]]] = {
     "dsc_79m": ("ponder.eval.adapters.dsc", "DSCAdapter", {"model_id": "dsc-79m"}),
     "dsc_23m": ("ponder.eval.adapters.dsc", "DSCAdapter", {"model_id": "dsc-23m"}),
     "matilda": ("ponder.eval.adapters.matilda", "MatildaAdapter", {}),
+    "ponder_sys1": ("ponder.eval.adapters.ponder_sys1", "PonderSys1Adapter", {}),
 }
 
 

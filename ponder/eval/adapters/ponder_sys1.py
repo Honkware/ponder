@@ -1,19 +1,16 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import chess
 import numpy as np
-import torch
-import torch.nn.functional as F
 
 from ponder.eval.adapters.base import (
     ADAPTER_REGISTRY,
     BaseAdapter,
     normalize_legal_probs,
 )
-from ponder.models.sys1.arch import PonderSys1Model, Sys1Config
 from ponder.models.sys1.encoding import (
     CANONICAL_MOVES,
     MOVE_TO_IDX,
@@ -24,6 +21,10 @@ from ponder.models.sys1.encoding import (
     uncanonicalize_move,
 )
 from ponder.schema import EvalPosition, Prediction
+
+if TYPE_CHECKING:
+    import torch
+    from ponder.models.sys1.arch import PonderSys1Model
 
 
 def unpack_encoded_position(
@@ -54,7 +55,7 @@ def unpack_encoded_position(
     return board_arr, temporal_arr, hist_arr, mask_arr, bool(flip)
 
 
-def _extract_ema_weights(payload: dict[str, Any]) -> dict[str, torch.Tensor] | None:
+def _extract_ema_weights(payload: dict[str, Any]) -> dict[str, Any] | None:
     ema_obj = payload.get("ema")
     if ema_obj is None:
         ema_obj = payload.get("ema_state_dict")
@@ -72,6 +73,9 @@ def load_sys1_model_for_inference(
     use_ema: bool = True,
 ) -> tuple[PonderSys1Model, dict[str, Any]]:
     """Load PonderSys1Model from a checkpoint, preferring EMA weights when present."""
+    import torch
+    from ponder.models.sys1.arch import PonderSys1Model, Sys1Config
+
     path = Path(checkpoint_path)
     payload = torch.load(path, map_location=map_location, weights_only=False)
     if not isinstance(payload, dict):
@@ -126,30 +130,29 @@ class PonderSys1Adapter(BaseAdapter):
         if batch_size < 1:
             raise ValueError(f"batch_size must be >= 1, got {batch_size}")
 
-        if device == "auto":
-            resolved_device = "cuda" if torch.cuda.is_available() else "cpu"
-        else:
-            resolved_device = device
-
-        self.device = torch.device(resolved_device)
+        self._device_spec = device
+        self.device: Any = None
         self.batch_size = int(batch_size)
         self.use_ema = bool(use_ema)
-        self.use_bf16 = bool(use_bf16) and self.device.type == "cuda"
+        self._want_bf16 = bool(use_bf16)
+        self.use_bf16 = False
         self.metadata: dict[str, Any] = {}
         self._checkpoint_path: str | Path | None = ckpt
+        self.model: PonderSys1Model | None = None
 
-        if model is not None:
-            self.model: PonderSys1Model | None = model.to(self.device).eval()
-        elif ckpt is not None:
-            loaded, meta = load_sys1_model_for_inference(
-                ckpt,
-                map_location=self.device,
-                use_ema=self.use_ema,
-            )
-            self.model = loaded.to(self.device).eval()
-            self.metadata = meta
-        else:
-            self.model = None
+        if model is not None or ckpt is not None:
+            self._init_device()
+            if model is not None:
+                self.model = model.to(self.device).eval()
+            else:
+                assert ckpt is not None
+                loaded, meta = load_sys1_model_for_inference(
+                    ckpt,
+                    map_location=self.device,
+                    use_ema=self.use_ema,
+                )
+                self.model = loaded.to(self.device).eval()
+                self.metadata = meta
 
         arm = getattr(getattr(self.model, "config", None), "arm", None)
         if name is not None:
@@ -159,11 +162,22 @@ class PonderSys1Adapter(BaseAdapter):
         else:
             self.name = "ponder_sys1"
 
+    def _init_device(self) -> None:
+        import torch
+
+        if self._device_spec == "auto":
+            resolved = "cuda" if torch.cuda.is_available() else "cpu"
+        else:
+            resolved = self._device_spec
+        self.device = torch.device(resolved)
+        self.use_bf16 = self._want_bf16 and self.device.type == "cuda"
+
     def _ensure_model(self) -> PonderSys1Model:
         if self.model is not None:
             return self.model
         if self._checkpoint_path is None:
             raise ValueError("PonderSys1Adapter requires either checkpoint path or model instance")
+        self._init_device()
         loaded, meta = load_sys1_model_for_inference(
             self._checkpoint_path,
             map_location=self.device,
@@ -185,6 +199,10 @@ class PonderSys1Adapter(BaseAdapter):
         return results
 
     def _predict_chunk(self, chunk: list[EvalPosition]) -> list[Prediction]:
+        import torch
+        import torch.nn.functional as F
+
+        assert self.model is not None
         boards: list[chess.Board] = []
         flips: list[bool] = []
         board_list: list[np.ndarray] = []
