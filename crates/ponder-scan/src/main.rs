@@ -32,6 +32,10 @@ struct Cli {
     #[arg(long)]
     max_games: Option<usize>,
 
+    /// Optional cap on total input games scanned (useful with --per-stratum-limit).
+    #[arg(long)]
+    max_scanned_games: Option<u64>,
+
     /// Deterministic seed for game_id hashing in stratified sampling.
     #[arg(long, default_value_t = 42)]
     seed: u64,
@@ -47,6 +51,7 @@ fn run(cli: Cli) -> io::Result<()> {
         min_plies: cli.min_plies,
         per_stratum_limit: cli.per_stratum_limit,
         max_games: cli.max_games,
+        max_scanned_games: cli.max_scanned_games,
         seed: cli.seed,
     };
 

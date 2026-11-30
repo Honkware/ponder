@@ -141,6 +141,7 @@ def scan_pgn_games(
     min_plies: int = 16,
     per_stratum_limit: int | None = None,
     max_games: int | None = None,
+    max_scanned_games: int | None = None,
     seed: int = 42,
     scanner_bin: str | Path | None = None,
     cutoff: str | None = CUTOFF_MONTH,
@@ -165,7 +166,10 @@ def scan_pgn_games(
         scan_cmd.extend(["--per-stratum-limit", str(per_stratum_limit)])
     if max_games is not None:
         scan_cmd.extend(["--max-games", str(max_games)])
+    if max_scanned_games is not None:
+        scan_cmd.extend(["--max-scanned-games", str(max_scanned_games)])
 
+    early_stop = max_games is not None or max_scanned_games is not None
     upstream: list[subprocess.Popen] = []
     try:
         if is_url:
@@ -236,12 +240,12 @@ def scan_pgn_games(
                 proc.wait()
             raise RuntimeError(f"ponder-scan failed (exit {scan_rc}): {scan_stderr.strip()}")
 
-        # If max_games stopped ponder-scan early, terminate upstream cleanly (SIGPIPE is expected).
+        # If max_games or max_scanned_games stopped ponder-scan early, terminate upstream cleanly.
         for proc in upstream:
-            if max_games is not None and proc.poll() is None:
+            if early_stop and proc.poll() is None:
                 proc.terminate()
             rc = proc.wait()
-            if max_games is None and rc != 0:
+            if not early_stop and rc != 0:
                 err_txt = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
                 raise RuntimeError(f"upstream pipeline process failed (exit {rc}): {err_txt.strip()}")
 

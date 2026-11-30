@@ -34,6 +34,7 @@ pub struct ScanConfig {
     pub min_plies: usize,
     pub per_stratum_limit: Option<usize>,
     pub max_games: Option<usize>,
+    pub max_scanned_games: Option<u64>,
     pub seed: u64,
 }
 
@@ -44,6 +45,7 @@ impl Default for ScanConfig {
             min_plies: 16,
             per_stratum_limit: None,
             max_games: None,
+            max_scanned_games: None,
             seed: 42,
         }
     }
@@ -530,6 +532,11 @@ pub fn scan_reader<R: Read, W: Write>(
     let mut total_kept: usize = 0;
 
     loop {
+        if let Some(max_seen) = config.max_scanned_games {
+            if stats.games_seen >= max_seen {
+                break;
+            }
+        }
         if let Some(max_games) = config.max_games {
             if config.per_stratum_limit.is_none() && stats.games_emitted >= max_games as u64 {
                 break;
@@ -710,6 +717,7 @@ mod tests {
             min_plies: 10,
             per_stratum_limit: None,
             max_games: None,
+            max_scanned_games: None,
             seed: 7,
         };
         let mut buf = Vec::new();
@@ -813,6 +821,7 @@ mod tests {
             min_plies: 4,
             per_stratum_limit: None,
             max_games: None,
+            max_scanned_games: None,
             seed: 42,
         };
         let mut buf = Vec::new();
@@ -853,6 +862,7 @@ mod tests {
             min_plies: 4,
             per_stratum_limit: Some(3),
             max_games: None,
+            max_scanned_games: None,
             seed: 123,
         };
 
@@ -870,6 +880,7 @@ mod tests {
             min_plies: 4,
             per_stratum_limit: None,
             max_games: Some(2),
+            max_scanned_games: None,
             seed: 123,
         };
         let mut buf_cap = Vec::new();
@@ -931,6 +942,7 @@ mod tests {
             min_plies: 4,
             per_stratum_limit: None,
             max_games: None,
+            max_scanned_games: None,
             seed: 42,
         };
         let mut buf = Vec::new();

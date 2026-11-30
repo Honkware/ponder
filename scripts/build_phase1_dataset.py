@@ -24,11 +24,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--output", type=Path, default=Path("data/phase1_eval.parquet"))
     p.add_argument("--manifest", type=Path, default=Path("data/phase1_eval.manifest.json"))
     p.add_argument("--bot-cache", type=Path, default=Path("data/bot_cache.json"))
-    p.add_argument("--max-games-per-month", type=int, default=600000)
-    p.add_argument("--per-stratum-limit", type=int, default=2000)
-    p.add_argument("--per-speed-target", type=int, default=10000)
-    p.add_argument("--elite-target", type=int, default=5000)
-    p.add_argument("--resign-target", type=int, default=5000)
+    p.add_argument("--max-scanned-per-month", type=int, default=400000)
+    p.add_argument("--per-stratum-limit", type=int, default=800)
+    p.add_argument("--per-speed-target", type=int, default=8000)
+    p.add_argument("--elite-target", type=int, default=4000)
+    p.add_argument("--resign-target", type=int, default=4000)
     p.add_argument("--seed", type=int, default=42)
     return p.parse_args()
 
@@ -51,13 +51,13 @@ def main() -> int:
     for i, month in enumerate(months):
         check_month(month, cutoff)
         url = LICHESS_URL.format(month=month)
-        print(f"[build_phase1] scanning {month} (max_games={args.max_games_per_month})...", flush=True)
+        print(f"[build_phase1] scanning {month} (max_scanned={args.max_scanned_per_month})...", flush=True)
         month_games = scan_pgn_games(
             url,
             month=month,
             min_plies=min_game_plies,
             per_stratum_limit=args.per_stratum_limit,
-            max_games=args.max_games_per_month,
+            max_scanned_games=args.max_scanned_per_month,
             seed=args.seed + i,
             cutoff=cutoff,
         )
