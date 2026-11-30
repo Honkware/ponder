@@ -1,0 +1,151 @@
+{
+  "coaching": {
+    "n_gt7s_traps_analyzed": 12,
+    "sample_player_profile": {
+      "blunder_rate": 0.0,
+      "critical_clock_blunder_rate": 0.0,
+      "n_moves": 42,
+      "phase_accuracy": {},
+      "piece_drop_share": 0.0,
+      "player_id": "rocioceli",
+      "style_vector": [
+        -0.09368796646595001,
+        0.12963667511940002,
+        0.09511492401361465,
+        0.08103220909833908,
+        0.012197734788060188,
+        0.010407106019556522,
+        0.15357722342014313,
+        0.06985898315906525,
+        -0.062258753925561905,
+        0.12427683174610138,
+        0.14067761600017548,
+        -0.23533523082733154,
+        0.00609164172783494,
+        -0.09693313390016556,
+        -0.05131598562002182,
+        -0.10686583817005157,
+        -0.07462691515684128,
+        0.01766115054488182,
+        0.08658108860254288,
+        0.16856737434864044,
+        -0.00871443934738636,
+        -0.06514862179756165,
+        -0.04725020006299019,
+        0.18066802620887756,
+        4.913935481454246e-05,
+        0.25080105662345886,
+        -0.03926906734704971,
+        0.0028741660062223673,
+        -0.2415034919977188,
+        -0.12135623395442963,
+        0.028132151812314987,
+        0.22741302847862244
+      ],
+      "tactical_oversight_share": 0.0,
+      "top_weaknesses": []
+    },
+    "sample_traps": [
+      {
+        "breakdown": {
+          "category": "sound",
+          "max_drop_horizon": null,
+          "move_uci": "b7e4",
+          "summary": "Move b7e4 holds up across depths 1-6 (max drop 0.00).",
+          "trap_score": 0.0,
+          "wp_by_horizon": {
+            "1": 0.0,
+            "2": 0.0,
+            "3": 0.0,
+            "4": 0.0,
+            "6": 0.0
+          }
+        },
+        "game_id": "0133fVD4",
+        "ply": 33,
+        "self_elo": 983,
+        "speed": "blitz"
+      },
+      {
+        "breakdown": {
+          "category": "deep_calculation_4plus",
+          "max_drop_horizon": 6,
+          "move_uci": "c6e5",
+          "summary": "Move c6e5 fails only under deep calculation at depth 6 (drop 0.33 WP).",
+          "trap_score": 0.0,
+          "wp_by_horizon": {
+            "1": 0.0,
+            "2": 0.0,
+            "3": 0.0,
+            "4": 0.0,
+            "6": 0.0
+          }
+        },
+        "game_id": "05ALr9gJ",
+        "ply": 15,
+        "self_elo": 1335,
+        "speed": "blitz"
+      },
+      {
+        "breakdown": {
+          "category": "sound",
+          "max_drop_horizon": null,
+          "move_uci": "g5d2",
+          "summary": "Move g5d2 holds up across depths 1-6 (max drop 0.00).",
+          "trap_score": 0.0,
+          "wp_by_horizon": {
+            "1": 1.0,
+            "2": 0.999,
+            "3": 0.999,
+            "4": 1.0,
+            "6": 1.0
+          }
+        },
+        "game_id": "07lWtM6h",
+        "ply": 24,
+        "self_elo": 1360,
+        "speed": "blitz"
+      },
+      {
+        "breakdown": {
+          "category": "sound",
+          "max_drop_horizon": null,
+          "move_uci": "a8a3",
+          "summary": "Move a8a3 holds up across depths 1-6 (max drop 0.00).",
+          "trap_score": 0.0,
+          "wp_by_horizon": {
+            "1": 1.0,
+            "2": 1.0,
+            "3": 1.0,
+            "4": 1.0,
+            "6": 1.0
+          }
+        },
+        "game_id": "0F5BODIJ",
+        "ply": 31,
+        "self_elo": 507,
+        "speed": "blitz"
+      }
+    ],
+    "trap_category_counts": {
+      "1_ply_blunder": 1,
+      "deep_calculation_4plus": 1,
+      "sound": 10
+    }
+  },
+  "style": {
+    "disentangled_32d_elo_r2": 0.0595,
+    "gate2_elo_leakage_pass": true,
+    "mean_eval_moves": 51.6,
+    "mean_history_moves": 66.0,
+    "n_players_fit": 83,
+    "n_players_heldout": 83,
+    "n_players_total": 166,
+    "player_reid_top1": 0.0843,
+    "player_reid_top5": 0.1928,
+    "random_baseline_top1": 0.012,
+    "raw_24d_elo_r2": 0.3144,
+    "same_elo_other_player_cosine": 0.0294,
+    "within_player_cosine": 0.1831
+  }
+}

@@ -1,0 +1,63 @@
+{
+  "adapter_name": "temporal_marvin_23m_cond_1700k",
+  "by_time_control": {
+    "blitz_3_2": {
+      "flag_losses": 3,
+      "n_games": 12,
+      "rated_elo_estimate": {
+        "ci_hi": 1834.5301125591054,
+        "ci_lo": 1025.4448461517402,
+        "elo": 1474.2048563211372,
+        "is_extreme": false,
+        "n_boot": 2000,
+        "n_games": 12,
+        "se": 143.6834169669492,
+        "total_score": 3.0,
+        "win_rate": 0.25
+      },
+      "total_score": 3.0
+    },
+    "rapid_10_0": {
+      "flag_losses": 0,
+      "n_games": 12,
+      "rated_elo_estimate": {
+        "ci_hi": 1631.445904268498,
+        "ci_lo": 1238.1065489558898,
+        "elo": 1474.2048563211372,
+        "is_extreme": false,
+        "n_boot": 2000,
+        "n_games": 12,
+        "se": 143.6834169669492,
+        "total_score": 3.0,
+        "win_rate": 0.25
+      },
+      "total_score": 3.0
+    }
+  },
+  "elapsed_s": 45.075,
+  "gpu": {
+    "cuda_available": true,
+    "device_name": "NVIDIA L4",
+    "platform": "Linux-6.6.159+-x86_64-with-glibc2.39",
+    "python": "3.13.16",
+    "torch_version": "2.14.1+cu130",
+    "vram_total_mb": 22563.1
+  },
+  "model": "temporal_23m",
+  "model_elo": 1800,
+  "n_games": 24,
+  "nodes_per_move": 30000,
+  "overall_rated_elo_estimate": {
+    "ci_hi": 1669.536112980131,
+    "ci_lo": 1262.4930634945122,
+    "elo": 1474.2048563211372,
+    "is_extreme": false,
+    "n_boot": 2000,
+    "n_games": 24,
+    "se": 101.59951848138401,
+    "total_score": 6.0,
+    "win_rate": 0.25
+  },
+  "peak_vram_mb": 0.0,
+  "pgn_path": "/content/out/p2_gauntlet/temporal_23m_gauntlet.pgn"
+}
