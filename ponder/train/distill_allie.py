@@ -614,8 +614,27 @@ def _resolve_forward_callable(model: Any) -> Any | None:
     return None
 
 
+def _has_allie_step_prefill(model: Any) -> bool:
+    allie_obj = getattr(model, "allie", None)
+    inner = getattr(allie_obj, "model", None)
+    if inner is None:
+        return False
+    mod = sys.modules.get(type(allie_obj).__module__)
+    if mod is None:
+        return False
+    return (
+        callable(getattr(mod, "step", None))
+        and getattr(mod, "Cache", None) is not None
+        and getattr(mod, "MOVE_ID", None) is not None
+        and getattr(inner, "fast", None) is None
+        and getattr(inner, "graphs", None) is None
+    )
+
+
 def _detect_allie_backend(model: Any, *, prefer_prefill: bool = True) -> str:
     if prefer_prefill:
+        if _has_allie_step_prefill(model):
+            return "allie_step_prefill"
         if callable(getattr(model, "analyze_game", None)):
             return "analyze_game_prefill"
         if (
@@ -627,7 +646,7 @@ def _detect_allie_backend(model: Any, *, prefer_prefill: bool = True) -> str:
     if callable(getattr(model, "analyze", None)):
         return "kv_analyze"
     raise TypeError(
-        f"model {type(model).__name__} exposes neither analyze_game, encode_game+forward+vocab, nor analyze"
+        f"model {type(model).__name__} exposes neither allie_step_prefill, analyze_game, encode_game+forward+vocab, nor analyze"
     )
 
 
@@ -721,6 +740,8 @@ class AllieFullGameTeacher:
             kwargs["int8"] = self.int8
         if self.backend is not None:
             kwargs["backend"] = self.backend
+        elif self.prefer_prefill:
+            kwargs["backend"] = "torch"
         resolved_token = self.token if self.token is not None else read_hf_token()
         if resolved_token is not None:
             kwargs["token"] = resolved_token
@@ -1000,6 +1021,137 @@ class AllieFullGameTeacher:
             )
         return preds
 
+    def _score_via_allie_step_batch(
+        self,
+        model: Any,
+        games_ordered: Sequence[Sequence[EvalPosition]],
+    ) -> list[list[Prediction]]:
+        """Score a batch of full games in ONE single GPU forward pass via Allie step(..., every=True)."""
+        import torch
+
+        allie_obj = model.allie
+        inner = allie_obj.model
+        mod = sys.modules[type(allie_obj).__module__]
+
+        items = []
+        game_spans: list[tuple[int, int, Sequence[EvalPosition]]] = []
+        cursor = 0
+        for ordered_positions in games_ordered:
+            longest = ordered_positions[-1]
+            inp = prepare_allie_inputs(longest)
+            ucis = inp["moves"]
+            base, inc = inp["time_control"] if inp["time_control"] is not None else (None, None)
+            raw_clocks = inp["clocks"]
+            if raw_clocks is not None:
+                known = base if (any(c is not None for c in raw_clocks) or not ucis) else None
+                clocks = mod.fill(list(raw_clocks), known)
+            else:
+                known = None
+                clocks = mod.fill([None] * len(ucis), None)
+
+            tokens = mod.header(base, inc, inp["white_elo"], inp["black_elo"]) + [
+                mod.MOVE_ID[m] for m in ucis
+            ]
+            hdr = int(mod.HEADER)
+            feats = [
+                mod.features(p - hdr + 1, known, inc, clocks) if p >= hdr - 1 else [-1] * 3
+                for p in range(len(tokens))
+            ]
+            boards = [mod.START]
+            while len(boards) < len(tokens):
+                p = len(boards)
+                boards.append(mod.advance(boards[-1], tokens[p]) if p >= hdr else mod.START)
+            b_arr = np.frombuffer(b"".join(boards), np.uint8).reshape(-1, 68)
+            ids_t = torch.tensor(tokens, dtype=torch.long)
+            feats_t = torch.tensor(feats, dtype=torch.float32)
+            boards_t = torch.tensor(b_arr, dtype=torch.uint8)
+            items.append((mod.Cache(inner, capacity=max(128, len(tokens))), ids_t, feats_t, boards_t))
+            game_spans.append((cursor, cursor + len(tokens), ordered_positions))
+            cursor += len(tokens)
+
+        logits_all = mod.step(inner, items, every=True).cpu()
+        move_id = mod.MOVE_ID
+        time_slice = mod.TIME
+        wdl_slice = mod.WDL
+        centres = np.asarray(mod.CENTRES, dtype=np.float64)
+        hdr = int(mod.HEADER)
+
+        batch_out: list[list[Prediction]] = []
+        for lo, _hi, ordered_positions in game_spans:
+            game_preds: list[Prediction] = []
+            for pos in ordered_positions:
+                board = board_from_position(pos)
+                legal = [mv.uci() for mv in board.legal_moves]
+                if not legal:
+                    game_preds.append(
+                        Prediction(move_probs={}, wdl=None, think_s=None, resign_prob=None)
+                    )
+                    continue
+                tok_idx = lo + hdr - 1 + len(pos.moves_prefix)
+                z = logits_all[tok_idx].double()
+                legal_ids = [move_id[m] for m in legal]
+                probs = torch.softmax(z[legal_ids], dim=0).tolist()
+                prior = normalize_legal_probs(
+                    board,
+                    {m: float(p) for m, p in zip(legal, probs, strict=True)},
+                )
+                wdl_raw = torch.softmax(z[wdl_slice], dim=0).tolist()
+                wdl = (float(wdl_raw[0]), float(wdl_raw[1]), float(wdl_raw[2]))
+                t_probs = torch.softmax(z[time_slice], dim=0).numpy()
+                think_s = float(t_probs @ centres) if len(pos.moves_prefix) >= 2 else None
+                game_preds.append(self._build_prediction(model, pos, board, prior, wdl, think_s))
+            batch_out.append(game_preds)
+        return batch_out
+
+    def score_games_batched(
+        self,
+        games_positions: Sequence[Sequence[EvalPosition]],
+    ) -> list[list[Prediction]]:
+        """Score multiple games in a single batched GPU forward pass when supported."""
+        if not games_positions:
+            return []
+        model = self._ensure_model()
+        backend = self.active_backend
+        if backend != "allie_step_prefill":
+            return [self.score_game(gp) for gp in games_positions]
+
+        orders: list[list[int]] = []
+        ordered_games: list[list[EvalPosition]] = []
+        can_batch = True
+        for positions in games_positions:
+            if not positions:
+                orders.append([])
+                ordered_games.append([])
+                continue
+            for pos in positions:
+                if len(pos.moves_prefix) > MAX_MOVES_PLIES:
+                    raise ValueError(
+                        f"Allie context supports at most {MAX_MOVES_PLIES} plies, got {len(pos.moves_prefix)}"
+                    )
+            order = sorted(range(len(positions)), key=lambda i: (positions[i].ply, int(positions[i].target_resign)))
+            ord_pos = [positions[i] for i in order]
+            if not _positions_share_single_trajectory(ord_pos):
+                can_batch = False
+                break
+            orders.append(order)
+            ordered_games.append(ord_pos)
+
+        if not can_batch:
+            return [self.score_game(gp) for gp in games_positions]
+
+        non_empty_idx = [i for i, g in enumerate(ordered_games) if g]
+        non_empty_games = [ordered_games[i] for i in non_empty_idx]
+        batched_preds = self._score_via_allie_step_batch(model, non_empty_games) if non_empty_games else []
+
+        results: list[list[Prediction]] = [[] for _ in games_positions]
+        for slot, ord_preds in zip(non_empty_idx, batched_preds, strict=True):
+            order = orders[slot]
+            restored: list[Prediction | None] = [None] * len(order)
+            for orig_idx, pred in zip(order, ord_preds, strict=True):
+                restored[orig_idx] = pred
+            results[slot] = [p for p in restored if p is not None]
+        return results
+
     def score_game(self, positions: Sequence[EvalPosition]) -> list[Prediction]:
         """Score all positions from one game in ascending ply order using prefill or KV reuse."""
         if not positions:
@@ -1016,7 +1168,9 @@ class AllieFullGameTeacher:
         ordered_positions = [positions[i] for i in order]
 
         can_prefill = _positions_share_single_trajectory(ordered_positions)
-        if backend == "analyze_game_prefill" and can_prefill:
+        if backend == "allie_step_prefill" and can_prefill:
+            ordered_preds = self._score_via_allie_step_batch(model, [ordered_positions])[0]
+        elif backend == "analyze_game_prefill" and can_prefill:
             ordered_preds = self._score_via_analyze_game(model, ordered_positions)
         elif backend == "forward_prefill" and can_prefill:
             ordered_preds = self._score_via_forward_prefill(model, ordered_positions)
@@ -1036,8 +1190,9 @@ def distill_positions(
     top_k: int = MAX_TEACHER_TOP_K,
     max_month: str = CUTOFF_MONTH,
     progress_every: int = 500,
+    batch_games: int = 16,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Group positions by game_id, score each game in ply order, and emit Parquet-ready rows."""
+    """Group positions by game_id, score games in batches using full-game prefill, and emit Parquet-ready rows."""
     for pos in positions:
         check_pre_cutoff_month(pos.month, max_month)
 
@@ -1048,23 +1203,30 @@ def distill_positions(
     rows: list[dict[str, Any] | None] = [None] * len(positions)
     scored = 0
     t0 = time.perf_counter()
+    game_groups = list(by_game.values())
+    step_sz = max(1, int(batch_games))
+    has_batch = callable(getattr(teacher, "score_games_batched", None))
 
-    for game_indices in by_game.values():
-        game_positions = [positions[i] for i in game_indices]
-        preds = teacher.score_game(game_positions)
-        if len(preds) != len(game_positions):
-            raise RuntimeError(
-                f"teacher returned {len(preds)} predictions for {len(game_positions)} positions"
-            )
-        for orig_idx, pos, pred in zip(game_indices, game_positions, preds, strict=True):
-            rows[orig_idx] = build_distill_row(pos, pred, top_k=top_k, max_month=max_month)
-            scored += 1
-            if progress_every > 0 and scored % progress_every == 0:
-                dt = max(time.perf_counter() - t0, 1e-6)
-                print(
-                    f"[distill] {scored}/{len(positions)} positions ({scored / dt:.1f} pos/s)",
-                    flush=True,
-                )
+    for start in range(0, len(game_groups), step_sz):
+        chunk_groups = game_groups[start : start + step_sz]
+        chunk_positions = [[positions[i] for i in grp] for grp in chunk_groups]
+        if has_batch and len(chunk_positions) > 1:
+            chunk_preds = teacher.score_games_batched(chunk_positions)  # type: ignore[attr-defined]
+        else:
+            chunk_preds = [teacher.score_game(gp) for gp in chunk_positions]
+
+        for grp, gp, preds in zip(chunk_groups, chunk_positions, chunk_preds, strict=True):
+            if len(preds) != len(gp):
+                raise RuntimeError(f"teacher returned {len(preds)} predictions for {len(gp)} positions")
+            for orig_idx, pos, pred in zip(grp, gp, preds, strict=True):
+                rows[orig_idx] = build_distill_row(pos, pred, top_k=top_k, max_month=max_month)
+                scored += 1
+                if progress_every > 0 and scored % progress_every == 0:
+                    dt = max(time.perf_counter() - t0, 1e-6)
+                    print(
+                        f"[distill] {scored}/{len(positions)} positions ({scored / dt:.1f} pos/s)",
+                        flush=True,
+                    )
 
     elapsed = max(time.perf_counter() - t0, 1e-6)
     final_rows = [r for r in rows if r is not None]
@@ -1092,8 +1254,9 @@ def distill_games(
     limit: int | None = None,
     progress_every: int = 500,
     require_verified_human: bool = True,
+    batch_games: int = 16,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Sample plies per game and run full-game teacher distillation streaming game by game."""
+    """Sample plies per game and run batched full-game teacher distillation."""
     if limit is not None and limit < 0:
         raise ValueError(f"limit must be >= 0, got {limit}")
 
@@ -1101,6 +1264,33 @@ def distill_games(
     games_processed = 0
     games_skipped_unverified = 0
     t0 = time.perf_counter()
+    has_batch = callable(getattr(teacher, "score_games_batched", None))
+    step_sz = max(1, int(batch_games))
+    pending: list[list[EvalPosition]] = []
+    pending_count = 0
+
+    def _flush() -> None:
+        nonlocal games_processed, pending, pending_count
+        if not pending:
+            return
+        if has_batch and len(pending) > 1:
+            batch_preds = teacher.score_games_batched(pending)  # type: ignore[attr-defined]
+        else:
+            batch_preds = [teacher.score_game(gp) for gp in pending]
+        for gp, preds in zip(pending, batch_preds, strict=True):
+            if len(preds) != len(gp):
+                raise RuntimeError(f"teacher returned {len(preds)} predictions for {len(gp)} positions")
+            games_processed += 1
+            for pos, pred in zip(gp, preds, strict=True):
+                rows.append(build_distill_row(pos, pred, top_k=top_k, max_month=max_month))
+                if progress_every > 0 and len(rows) % progress_every == 0:
+                    dt = max(time.perf_counter() - t0, 1e-6)
+                    print(
+                        f"[distill] {len(rows)} positions across {games_processed} games ({len(rows) / dt:.1f} pos/s)",
+                        flush=True,
+                    )
+        pending = []
+        pending_count = 0
 
     for game in games:
         check_pre_cutoff_month(game.month, max_month)
@@ -1119,28 +1309,20 @@ def distill_games(
         if not sampled:
             continue
         if limit is not None:
-            remaining = limit - len(rows)
+            remaining = limit - (len(rows) + pending_count)
             if remaining <= 0:
                 break
             if len(sampled) > remaining:
                 sampled = sampled[:remaining]
 
-        preds = teacher.score_game(sampled)
-        if len(preds) != len(sampled):
-            raise RuntimeError(f"teacher returned {len(preds)} predictions for {len(sampled)} positions")
-        games_processed += 1
-
-        for pos, pred in zip(sampled, preds, strict=True):
-            rows.append(build_distill_row(pos, pred, top_k=top_k, max_month=max_month))
-            if progress_every > 0 and len(rows) % progress_every == 0:
-                dt = max(time.perf_counter() - t0, 1e-6)
-                print(
-                    f"[distill] {len(rows)} positions across {games_processed} games ({len(rows) / dt:.1f} pos/s)",
-                    flush=True,
-                )
-
+        pending.append(sampled)
+        pending_count += len(sampled)
+        if len(pending) >= step_sz or (limit is not None and len(rows) + pending_count >= limit):
+            _flush()
         if limit is not None and len(rows) >= limit:
             break
+
+    _flush()
 
     elapsed = max(time.perf_counter() - t0, 1e-6)
     stats = _summarize_distill_rows(
