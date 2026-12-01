@@ -519,3 +519,47 @@ def test_distill_temporal_enriches_and_blends(tmp_path: Path) -> None:
     assert int(hum_data["teacher_move_idxs"].min()) >= 0
 
 
+def test_build_sys1_config_overrides(tmp_path: Path) -> None:
+    from ponder.train.train_sys1 import TrainSys1Config, build_arg_parser, build_sys1_config
+
+    parser = build_arg_parser()
+    ns = parser.parse_args(
+        [
+            "--arm",
+            "looped_gab",
+            "--out-dir",
+            str(tmp_path / "out"),
+            "--d-model",
+            "768",
+            "--n-heads",
+            "12",
+            "--n-layers",
+            "5",
+            "--n-loops",
+            "3",
+            "--d-ff",
+            "2048",
+            "--policy-head-dim",
+            "192",
+        ]
+    )
+    cfg = build_sys1_config(
+        TrainSys1Config(
+            arm=ns.arm,
+            out_dir=ns.out_dir,
+            d_model=ns.d_model,
+            n_heads=ns.n_heads,
+            n_layers=ns.n_layers,
+            n_loops=ns.n_loops,
+            d_ff=ns.d_ff,
+            policy_head_dim=ns.policy_head_dim,
+        )
+    )
+    assert (cfg.d_model, cfg.n_heads, cfg.n_layers, cfg.n_loops, cfg.d_ff, cfg.policy_head_dim) == (
+        768,
+        12,
+        5,
+        3,
+        2048,
+        192,
+    )

@@ -552,6 +552,8 @@ class TrainSys1Config:
     n_layers: int | None = None
     n_heads: int | None = None
     n_loops: int | None = None
+    d_ff: int | None = None
+    policy_head_dim: int | None = None
     min_muon_dim: int = 64
 
     def __post_init__(self) -> None:
@@ -597,6 +599,10 @@ def build_sys1_config(cfg: TrainSys1Config) -> Sys1Config:
         data["n_heads"] = int(cfg.n_heads)
     if cfg.n_loops is not None and "n_loops" in data:
         data["n_loops"] = int(cfg.n_loops)
+    if cfg.d_ff is not None and "d_ff" in data:
+        data["d_ff"] = int(cfg.d_ff)
+    if cfg.policy_head_dim is not None and "policy_head_dim" in data:
+        data["policy_head_dim"] = int(cfg.policy_head_dim)
     return Sys1Config(**data)
 
 
@@ -1389,6 +1395,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--n-layers", type=int, default=None)
     parser.add_argument("--n-heads", type=int, default=None)
     parser.add_argument("--n-loops", type=int, default=None)
+    parser.add_argument("--d-ff", type=int, default=None)
+    parser.add_argument("--policy-head-dim", type=int, default=None)
     parser.add_argument("--min-muon-dim", type=int, default=64)
     return parser
 
@@ -1446,6 +1454,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         n_layers=args.n_layers,
         n_heads=args.n_heads,
         n_loops=args.n_loops,
+        d_ff=args.d_ff,
+        policy_head_dim=args.policy_head_dim,
         min_muon_dim=args.min_muon_dim,
     )
     summary = train_sys1(cfg)
