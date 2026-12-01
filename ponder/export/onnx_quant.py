@@ -210,24 +210,262 @@ def _compress_onnx_weights_fp16(src_path: Path, dst_path: Path, min_elems: int =
     return dst_path
 
 
-def _export_w4a16_onnx(src_fp32_path: Path, model: PonderSys1Model, dst_path: Path, group_size: int = 64) -> tuple[Path, float]:
-    """Try ORT MatMulNBits 4-bit export; fall back to weight-quantized FP16-stored ONNX."""
-    q_sd, eff_mb = quantize_state_dict_w4a16(model.state_dict(), group_size=group_size)
-    try:
-        from onnxruntime.quantization.matmul_nbits_quantizer import (  # type: ignore[import-not-found]
-            DefaultWeightOnlyQuantConfig,
-            MatMulNBitsQuantizer,
-        )
+def _bump_opset(model: Any, min_opset: int, min_ir: int) -> None:
+    model.ir_version = max(int(model.ir_version), int(min_ir))
+    for imp in model.opset_import:
+        if imp.domain in ("", "ai.onnx"):
+            imp.version = max(int(imp.version), int(min_opset))
 
-        quant_cfg = DefaultWeightOnlyQuantConfig(block_size=group_size, is_symmetric=True, bits=4)
-        quantizer = MatMulNBitsQuantizer(model=str(src_fp32_path), algo_config=quant_cfg)
-        quantizer.process()
-        dst_path.parent.mkdir(parents=True, exist_ok=True)
-        quantizer.model.save_model_to_file(str(dst_path), use_external_data_format=False)
+
+def _compress_onnx_weights_int8(src_path: Path, dst_path: Path, min_elems: int = 1024) -> Path:
+    """Store large 2D+ FP32 initializers in-place as symmetric per-channel INT8 + DequantizeLinear.
+
+    Compressing initializers in-place preserves weight sharing in looped architectures
+    (such as looped_gab) instead of duplicating weights per loop unroll.
+    """
+    import onnx
+    from onnx import TensorProto, helper, numpy_helper
+
+    model = onnx.load(str(src_path))
+    _bump_opset(model, min_opset=17, min_ir=8)
+    graph = model.graph
+    dql_nodes: list[onnx.NodeProto] = []
+    extra_inits: list[onnx.TensorProto] = []
+    replaced: dict[str, str] = {}
+
+    for idx, init in enumerate(list(graph.initializer)):
+        if init.data_type != TensorProto.FLOAT or init.name in replaced:
+            continue
+        arr = numpy_helper.to_array(init)
+        if arr.ndim < 2 or arr.size < min_elems:
+            continue
+        orig_name = init.name
+        flat = arr.reshape(arr.shape[0], -1)
+        scales = np.maximum(np.abs(flat).max(axis=1) / 127.0, 1e-8).astype(np.float32)
+        bcast = scales.reshape((arr.shape[0],) + (1,) * (arr.ndim - 1))
+        q = np.clip(np.round(arr / bcast), -127.0, 127.0).astype(np.int8)
+        zp = np.zeros(arr.shape[0], dtype=np.int8)
+
+        q_name = f"{orig_name}__int8"
+        s_name = f"{orig_name}__int8_scale"
+        z_name = f"{orig_name}__int8_zp"
+        graph.initializer[idx].CopyFrom(numpy_helper.from_array(q, name=q_name))
+        extra_inits.append(numpy_helper.from_array(scales, name=s_name))
+        extra_inits.append(numpy_helper.from_array(zp, name=z_name))
+        dql_nodes.append(
+            helper.make_node(
+                "DequantizeLinear",
+                inputs=[q_name, s_name, z_name],
+                outputs=[orig_name],
+                axis=0,
+                name=f"DqlInt8_{orig_name}",
+            )
+        )
+        replaced[orig_name] = q_name
+
+    graph.initializer.extend(extra_inits)
+    kept_inputs = [inp for inp in graph.input if inp.name not in replaced]
+    del graph.input[:]
+    graph.input.extend(kept_inputs)
+
+    if dql_nodes:
+        existing = list(graph.node)
+        del graph.node[:]
+        graph.node.extend(dql_nodes)
+        graph.node.extend(existing)
+
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    onnx.save(model, str(dst_path))
+    return dst_path
+
+
+def _compress_onnx_weights_fp8(src_path: Path, dst_path: Path, min_elems: int = 1024) -> Path:
+    """Store large 2D+ FP32 initializers in-place as per-channel FLOAT8E4M3FN + DequantizeLinear."""
+    import ml_dtypes  # type: ignore[import-not-found]
+    import onnx
+    from onnx import TensorProto, helper, numpy_helper
+
+    model = onnx.load(str(src_path))
+    _bump_opset(model, min_opset=21, min_ir=10)
+    graph = model.graph
+    dql_nodes: list[onnx.NodeProto] = []
+    extra_inits: list[onnx.TensorProto] = []
+    replaced: dict[str, str] = {}
+
+    for idx, init in enumerate(list(graph.initializer)):
+        if init.data_type != TensorProto.FLOAT or init.name in replaced:
+            continue
+        arr = numpy_helper.to_array(init)
+        if arr.ndim < 2 or arr.size < min_elems:
+            continue
+        orig_name = init.name
+        flat = arr.reshape(arr.shape[0], -1)
+        scales = np.maximum(np.abs(flat).max(axis=1) / 448.0, 1e-8).astype(np.float32)
+        bcast = scales.reshape((arr.shape[0],) + (1,) * (arr.ndim - 1))
+        q = np.clip(arr / bcast, -448.0, 448.0).astype(ml_dtypes.float8_e4m3fn)
+
+        q_name = f"{orig_name}__fp8"
+        s_name = f"{orig_name}__fp8_scale"
+        t_q = helper.make_tensor(q_name, TensorProto.FLOAT8E4M3FN, list(arr.shape), q.tobytes(), raw=True)
+        graph.initializer[idx].CopyFrom(t_q)
+        extra_inits.append(numpy_helper.from_array(scales, name=s_name))
+        dql_nodes.append(
+            helper.make_node(
+                "DequantizeLinear",
+                inputs=[q_name, s_name],
+                outputs=[orig_name],
+                axis=0,
+                name=f"DqlFp8_{orig_name}",
+            )
+        )
+        replaced[orig_name] = q_name
+
+    graph.initializer.extend(extra_inits)
+    kept_inputs = [inp for inp in graph.input if inp.name not in replaced]
+    del graph.input[:]
+    graph.input.extend(kept_inputs)
+
+    if dql_nodes:
+        existing = list(graph.node)
+        del graph.node[:]
+        graph.node.extend(dql_nodes)
+        graph.node.extend(existing)
+
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    onnx.save(model, str(dst_path))
+    return dst_path
+
+
+def _pack_signed_int4_bytes(q: np.ndarray) -> bytes:
+    """Pack signed int8 values in [-7, 7] into little-endian ONNX TensorProto.INT4 nibbles."""
+    flat = (q.reshape(-1) & 0x0F).astype(np.uint8)
+    if flat.size % 2 == 1:
+        flat = np.concatenate([flat, np.zeros(1, dtype=np.uint8)])
+    return (flat[0::2] | (flat[1::2] << 4)).tobytes()
+
+
+def _compress_onnx_weights_int4(
+    src_path: Path,
+    dst_path: Path,
+    *,
+    group_size: int = 64,
+    min_elems: int = 1024,
+) -> Path:
+    """Store large 2D+ FP32 initializers in-place as blockwise packed INT4 + DequantizeLinear."""
+    import onnx
+    from onnx import TensorProto, helper, numpy_helper
+
+    model = onnx.load(str(src_path))
+    _bump_opset(model, min_opset=21, min_ir=10)
+    graph = model.graph
+    dql_nodes: list[onnx.NodeProto] = []
+    extra_inits: list[onnx.TensorProto] = []
+    replaced: dict[str, str] = {}
+
+    for idx, init in enumerate(list(graph.initializer)):
+        if init.data_type != TensorProto.FLOAT or init.name in replaced:
+            continue
+        arr = numpy_helper.to_array(init)
+        if arr.ndim < 2 or arr.size < min_elems:
+            continue
+        orig_name = init.name
+        if arr.ndim == 2 and arr.shape[1] % group_size == 0:
+            r, c = arr.shape
+            n_blk = c // group_size
+            grouped = arr.reshape(r, n_blk, group_size)
+            scales = np.maximum(np.abs(grouped).max(axis=2) / 7.0, 1e-8).astype(np.float32)
+            q = np.clip(np.round(grouped / scales[:, :, None]), -7.0, 7.0).astype(np.int8).reshape(r, c)
+            q_name = f"{orig_name}__int4"
+            s_name = f"{orig_name}__int4_scale"
+            t_q = helper.make_tensor(
+                q_name, TensorProto.INT4, [r, c], _pack_signed_int4_bytes(q), raw=True
+            )
+            graph.initializer[idx].CopyFrom(t_q)
+            extra_inits.append(numpy_helper.from_array(scales, name=s_name))
+            dql_nodes.append(
+                helper.make_node(
+                    "DequantizeLinear",
+                    inputs=[q_name, s_name],
+                    outputs=[orig_name],
+                    axis=1,
+                    block_size=group_size,
+                    name=f"DqlInt4_{orig_name}",
+                )
+            )
+            replaced[orig_name] = q_name
+        elif arr.ndim == 2 and arr.shape[0] % group_size == 0:
+            r, c = arr.shape
+            n_blk = r // group_size
+            grouped = arr.reshape(n_blk, group_size, c)
+            scales = np.maximum(np.abs(grouped).max(axis=1) / 7.0, 1e-8).astype(np.float32)
+            q = np.clip(np.round(grouped / scales[:, None, :]), -7.0, 7.0).astype(np.int8).reshape(r, c)
+            q_name = f"{orig_name}__int4"
+            s_name = f"{orig_name}__int4_scale"
+            t_q = helper.make_tensor(
+                q_name, TensorProto.INT4, [r, c], _pack_signed_int4_bytes(q), raw=True
+            )
+            graph.initializer[idx].CopyFrom(t_q)
+            extra_inits.append(numpy_helper.from_array(scales, name=s_name))
+            dql_nodes.append(
+                helper.make_node(
+                    "DequantizeLinear",
+                    inputs=[q_name, s_name],
+                    outputs=[orig_name],
+                    axis=0,
+                    block_size=group_size,
+                    name=f"DqlInt4_{orig_name}",
+                )
+            )
+            replaced[orig_name] = q_name
+        else:
+            # Non-divisible 2D/4D weights (e.g. stem Conv2d) fall back to per-channel INT8.
+            flat = arr.reshape(arr.shape[0], -1)
+            scales = np.maximum(np.abs(flat).max(axis=1) / 127.0, 1e-8).astype(np.float32)
+            bcast = scales.reshape((arr.shape[0],) + (1,) * (arr.ndim - 1))
+            q = np.clip(np.round(arr / bcast), -127.0, 127.0).astype(np.int8)
+            zp = np.zeros(arr.shape[0], dtype=np.int8)
+            q_name = f"{orig_name}__int8"
+            s_name = f"{orig_name}__int8_scale"
+            z_name = f"{orig_name}__int8_zp"
+            graph.initializer[idx].CopyFrom(numpy_helper.from_array(q, name=q_name))
+            extra_inits.append(numpy_helper.from_array(scales, name=s_name))
+            extra_inits.append(numpy_helper.from_array(zp, name=z_name))
+            dql_nodes.append(
+                helper.make_node(
+                    "DequantizeLinear",
+                    inputs=[q_name, s_name, z_name],
+                    outputs=[orig_name],
+                    axis=0,
+                    name=f"DqlInt8_{orig_name}",
+                )
+            )
+            replaced[orig_name] = q_name
+
+    graph.initializer.extend(extra_inits)
+    kept_inputs = [inp for inp in graph.input if inp.name not in replaced]
+    del graph.input[:]
+    graph.input.extend(kept_inputs)
+
+    if dql_nodes:
+        existing = list(graph.node)
+        del graph.node[:]
+        graph.node.extend(dql_nodes)
+        graph.node.extend(existing)
+
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    onnx.save(model, str(dst_path))
+    return dst_path
+
+
+def _export_w4a16_onnx(src_fp32_path: Path, model: PonderSys1Model, dst_path: Path, group_size: int = 64) -> tuple[Path, float]:
+    """Export true packed 4-bit blockwise INT4 ONNX; fall back to weight-quantized FP16 if unavailable."""
+    try:
+        _compress_onnx_weights_int4(src_fp32_path, dst_path, group_size=group_size)
         return dst_path, dst_path.stat().st_size / (1024.0 * 1024.0)
-    except ImportError:
+    except Exception:
         pass
 
+    q_sd, eff_mb = quantize_state_dict_w4a16(model.state_dict(), group_size=group_size)
     q_model = copy.deepcopy(model).cpu().eval()
     q_model.load_state_dict(q_sd)
     tmp_fp32 = dst_path.with_suffix(".tmp_w4_fp32.onnx")
@@ -270,29 +508,27 @@ def export_quantized_variant(
         return dst, dst.stat().st_size / (1024.0 * 1024.0)
 
     if variant == "int8":
-        from onnxruntime.quantization import QuantType, quantize_dynamic
-
         dst = out_root / f"{stem}_int8.onnx"
-        quantize_dynamic(
-            model_input=str(base_fp32),
-            model_output=str(dst),
-            weight_type=QuantType.QInt8,
-        )
+        _compress_onnx_weights_int8(base_fp32, dst)
         return dst, dst.stat().st_size / (1024.0 * 1024.0)
 
     if variant == "fp8":
-        q_sd, eff_mb = quantize_state_dict_fp8_e4m3(cpu_model.state_dict())
-        q_model = copy.deepcopy(cpu_model)
-        q_model.load_state_dict(q_sd)
         dst = out_root / f"{stem}_fp8.onnx"
-        tmp = dst.with_suffix(".tmp_fp8_fp32.onnx")
-        q_model.export_onnx(tmp)
         try:
-            _compress_onnx_weights_fp16(tmp, dst)
-        finally:
-            if tmp.exists():
-                tmp.unlink()
-        return dst, eff_mb
+            _compress_onnx_weights_fp8(base_fp32, dst)
+            return dst, dst.stat().st_size / (1024.0 * 1024.0)
+        except Exception:
+            q_sd, eff_mb = quantize_state_dict_fp8_e4m3(cpu_model.state_dict())
+            q_model = copy.deepcopy(cpu_model)
+            q_model.load_state_dict(q_sd)
+            tmp = dst.with_suffix(".tmp_fp8_fp32.onnx")
+            q_model.export_onnx(tmp)
+            try:
+                _compress_onnx_weights_fp16(tmp, dst)
+            finally:
+                if tmp.exists():
+                    tmp.unlink()
+            return dst, eff_mb
 
     dst = out_root / f"{stem}_w4a16.onnx"
     return _export_w4a16_onnx(base_fp32, cpu_model, dst, group_size=w4_group_size)
