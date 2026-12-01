@@ -656,3 +656,156 @@ def test_cli_end_to_end_games_jsonl_input_parquet_and_benchmark(
     direct_bench = benchmark_teacher_prefill([pre_positions, pre_positions], stub, warmup_games=1)
     assert direct_bench["measured_games"] == 1
     assert direct_bench["measured_positions"] == 2
+
+
+def test_allie_fast_prefill_matches_reference_step_and_pipeline() -> None:
+    import sys
+    import types
+    import numpy as np
+    import torch
+    from torch.nn import functional as F
+
+    # Build a self-contained miniature Allie module matching api.py / model.py signatures.
+    mod = types.ModuleType("_fake_allie_fast_mod")
+    mod.HEADER = 4
+    mod.START = bytes(68)
+    mod.TIME = slice(2350, 2413)
+    mod.WDL = slice(2413, 2416)
+    mod.CENTRES = np.arange(63, dtype=np.float64)
+
+    # Populate MOVE_ID for all legal moves reachable in our test games.
+    move_to_id: dict[str, int] = {}
+
+    def _register_game_moves(game: GameRecord) -> None:
+        b = chess.Board()
+        for m in game.moves:
+            for mv in b.legal_moves:
+                u = mv.uci()
+                if u not in move_to_id:
+                    move_to_id[u] = 20 + len(move_to_id)
+            b.push_uci(m)
+        for mv in b.legal_moves:
+            u = mv.uci()
+            if u not in move_to_id:
+                move_to_id[u] = 20 + len(move_to_id)
+
+    g1 = _make_game(game_id="g_short", moves=SAMPLE_MOVES_FULL_PHASES[:16], clocks=tuple(180.0 - i for i in range(16)))
+    g2 = _make_game(game_id="g_long", moves=SAMPLE_MOVES_FULL_PHASES, clocks=tuple(180.0 - i for i in range(len(SAMPLE_MOVES_FULL_PHASES))))
+    g3 = _make_game(game_id="g_mid", moves=SAMPLE_MOVES_FULL_PHASES[:30], clocks=tuple(180.0 - i for i in range(30)))
+    g4 = _make_game(game_id="g_mid2", moves=SAMPLE_MOVES_FULL_PHASES[:22], clocks=tuple(180.0 - i for i in range(22)))
+    for g in (g1, g2, g3, g4):
+        _register_game_moves(g)
+    mod.MOVE_ID = move_to_id
+    mod.fill = lambda clks, _k: [0.0 if c is None else float(c) for c in clks]
+    mod.header = lambda b, inc, w, bk: [1, 2, 3, 4]
+    mod.features = lambda p, k, inc, clks: [float(p), float(inc or 0), float(clks[p - 1]) if 0 < p <= len(clks) else -1.0]
+    mod.advance = lambda prev, tok: bytes([(prev[0] + tok) % 251]) + prev[1:]
+
+    class _MiniCache:
+        def __init__(self, model, capacity=128):
+            self.n = 0
+            self.k = torch.zeros(1, model.heads, capacity, model.head_dim)
+            self.v = torch.zeros(1, model.heads, capacity, model.head_dim)
+            self.e = torch.zeros(capacity, model.width)
+
+    class _MiniInner:
+        def __init__(self):
+            gen = torch.Generator().manual_seed(1234)
+            self.device = torch.device("cpu")
+            self.dtype = torch.float32
+            self.heads = 2
+            self.head_dim = 8
+            self.width = 16
+            self.scale = self.head_dim ** -0.5
+            self.embed = torch.randn(2500, self.width, generator=gen) * 0.1
+            self.qkv = torch.randn(self.width, 3 * self.width, generator=gen) * 0.1
+            self.o = torch.randn(self.width, self.width, generator=gen) * 0.1
+            self.lm_head = torch.randn(2432, self.width, generator=gen) * 0.1
+
+        @torch.inference_mode()
+        def forward(self, ids, pos, feats, boards, previous, attend, last=None):
+            x = self.embed[ids] + 0.01 * pos[:, None].float()
+            x = x + 0.5 * previous(x)
+            qkv = (x @ self.qkv).view(-1, 3 * self.heads, self.head_dim)
+            q, k, v = qkv[:, : self.heads], qkv[:, self.heads : 2 * self.heads], qkv[:, 2 * self.heads :]
+            y = attend(0, q, k, v).reshape(-1, self.width)
+            x = x + y @ self.o
+            if last is not None:
+                x = x[last]
+            return x @ self.lm_head.T
+
+    @torch.inference_mode()
+    def _ref_step(model, items, every=False):
+        spans, lo = [], 0
+        for cache, ids, *_ in items:
+            spans.append((cache, lo, lo + len(ids), cache.n))
+            lo += len(ids)
+        pos = torch.cat([torch.arange(n0, n0 + b - a) for _, a, b, n0 in spans])
+
+        def previous(e):
+            p = torch.empty_like(e)
+            for c, a, b, n0 in spans:
+                p[a] = 0
+                p[a + 1 : b] = e[a : b - 1]
+                c.e[n0 : n0 + b - a] = e[a:b]
+            return p
+
+        def attend(i, q, k, v):
+            y = torch.empty_like(q)
+            for c, a, b, n0 in spans:
+                n1 = n0 + b - a
+                c.k[i, :, n0:n1] = k[a:b].transpose(0, 1)
+                c.v[i, :, n0:n1] = v[a:b].transpose(0, 1)
+                mask = torch.arange(n1) <= torch.arange(n0, n1)[:, None]
+                y[a:b] = F.scaled_dot_product_attention(
+                    q[a:b].transpose(0, 1), c.k[i, :, :n1], c.v[i, :, :n1], attn_mask=mask, scale=model.scale
+                ).transpose(0, 1)
+            return y
+
+        ids = torch.cat([it[1] for it in items])
+        feats = torch.cat([it[2] for it in items])
+        boards = torch.cat([it[3] for it in items])
+        return model.forward(ids, pos, feats, boards, previous, attend, None if every else None)
+
+    mod.Cache = _MiniCache
+    mod.step = _ref_step
+    sys.modules[mod.__name__] = mod
+    try:
+        class _MiniAllieObj:
+            def __init__(self, inner):
+                self.model = inner
+
+        _MiniAllieObj.__module__ = mod.__name__
+
+        class _MiniWrapper:
+            def __init__(self, inner):
+                self.allie = _MiniAllieObj(inner)
+
+        inner = _MiniInner()
+        wrapper = _MiniWrapper(inner)
+        fast_teacher = AllieFullGameTeacher(model=wrapper, mode="raw", prefer_prefill=True, use_fast_prefill=True)
+        ref_teacher = AllieFullGameTeacher(model=wrapper, mode="raw", prefer_prefill=True, use_fast_prefill=False)
+
+        assert fast_teacher.active_backend == "allie_step_prefill"
+        games = [g2, g1, g3, g4]
+        fast_rows, _ = distill_games(
+            games, fast_teacher, plies_per_game=6, min_ply=8, include_resign=True, batch_games=2, progress_every=0
+        )
+        ref_rows, _ = distill_games(
+            games, ref_teacher, plies_per_game=6, min_ply=8, include_resign=True, batch_games=1, progress_every=0
+        )
+        assert len(fast_rows) == len(ref_rows) > 0
+        for fr, rr in zip(fast_rows, ref_rows, strict=True):
+            assert fr["game_id"] == rr["game_id"]
+            assert fr["ply"] == rr["ply"]
+            assert fr["teacher_move_ucis"] == rr["teacher_move_ucis"]
+            assert np.allclose(fr["teacher_move_probs"], rr["teacher_move_probs"], atol=1e-5)
+            assert np.allclose(fr["teacher_wdl"], rr["teacher_wdl"], atol=1e-5)
+            if rr["teacher_think_s"] is None:
+                assert fr["teacher_think_s"] is None
+            else:
+                assert abs(fr["teacher_think_s"] - rr["teacher_think_s"]) < 1e-4
+            assert abs(fr["teacher_resign_prob"] - rr["teacher_resign_prob"]) < 1e-5
+    finally:
+        sys.modules.pop(mod.__name__, None)
+
