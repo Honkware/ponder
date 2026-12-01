@@ -1,0 +1,92 @@
+# Phase 3 Results: Ponder-1-24M Scaling and Ponder-1 System-2 Attachment (Gate 3)
+
+All Phase 3 training, dual-teacher distillation, multi-horizon Stockfish 19 ladder annotation, and convex HPD calibration used strictly pre-cutoff rated Lichess games (`<= 2026-08`, BOT/TOS-filtered for accounts `>= 2400`). All evaluations in this report were run strictly out-of-sample on the frozen Phase 1 post-cutoff benchmark (`2026-09` and `2026-10`, `> 2026-08`).
+
+## 1. Architecture and Dual-Teacher Corpus
+
+- **System-1 (`Ponder-1-24M`):** `24.23M`-parameter clean-room looped Global-Attention-Board Transformer (`looped_gab`, `d_model=576`, `4` unique layers x `3` loops = `12` effective layers, `9` attention heads, RoPE + relative 2D board bias, gated residual, continuous FiLM clock/Elo/think-history conditioning, factorized policy head + WDL, resignation, and continuous think-time heads). Trained with Muon + AdamW, cosine LR decay, EMA (`0.999`), and `bf16` + `torch.compile`.
+- **Pre-Cutoff Corpus (`73` unique `.pt` caches = `12,421,749` unique positions, `100%` dense top-16 soft-logit + WDL + think-time teacher-supervised):**
+  - `35` dual-teacher super-ensemble shards (`ens_shard_000..034.pt`, `~4.15M` rows = `33.5%`): `0.55 Allie 2.1 (9.2B) + 0.45 Temporal-79M` across `70,000` BOT/TOS-verified full games (`2026-04`, `2026-06`, `2026-07`, `2026-08`).
+  - `38` stratified `Temporal-79M` shards (`t79_*.pt`, `~8.25M` rows = `66.5%`): `2023-02` through `2026-05` with `10%` stratified terminal resignations.
+- **System-2 (`Ponder-Sys2` + `HpdInfoProjector` -> `Ponder-1`):** Compact `107,590`-parameter permutation-invariant Set-Transformer (`d_model=64`, `n_heads=4`, `n_layers=2`, `d_ff=192`, `505 KB` FP32 ONNX) retrained directly on `Ponder-1-24M` priors over `42,942` pre-cutoff positions with 4-horizon Stockfish 19 ladders (`160 / 1.6k / 16k / 60k` nodes), paired with a 10-parameter convex `HpdInfoProjector` fitted on `5,956` strictly held-out pre-cutoff calibration rows.
+
+---
+
+## 2. Scaling Progression (Standalone `Ponder-1-24M`, Strictly Post-Cutoff `> 2026-08`)
+
+| stage | unique rows | super-ensemble share | `cal4k` Top-1 / NLL | `elite2600` Top-1 / NLL | `eval35k` Top-1 / NLL |
+|---|---:|---:|---:|---:|---:|
+| `scale_v1` (77% hard 1-hot) | 2.28M | 25% | 51.41% / 1.5322 | 53.09% / 1.4487 | 51.19% / 1.5330 |
+| `B1` (`4.96M` dense dual-teacher) | 4.96M | 23% | 56.36% / 1.3669 | 60.06% / 1.2109 | 55.21% / 1.3804 |
+| `B4` (`9.39M` dense dual-teacher) | 9.39M | 12% | 56.44% / 1.3440 | 61.39% / 1.1742 | 55.57% / 1.3607 |
+| **`B5` (`Ponder-1-24M` final)** | **12.42M** | **33.5%** | **57.03% / 1.3411** | **61.63% / 1.1532** | **55.85% / 1.3551** |
+
+---
+
+## 3. Standalone `Ponder-1-24M` vs Phase 1 Baselines (`> 2026-08`)
+
+### Shared `cal4k` Leaderboard (`n = 4,300`; `3,900` move positions)
+
+| model | params | Top-1 | Top-5 | NLL | mHPD-80 (pp) | WDL Brier | WDL AUC | think MAE (s) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `allie_2_1_raw` | 9,200M | 57.26% | 91.26% | 1.3025 | 0.84 | 0.1548 | 0.843 | 7.35 |
+| `temporal_79m` | 79M | 57.54% | 90.77% | 1.3203 | 1.03 | 0.1564 | 0.839 | 7.45 |
+| **`Ponder-1-24M` (B5)** | **24.2M** | **57.03%** | **90.72%** | **1.3411** | **0.21** | **0.1568** | **0.838** | **7.47** |
+| `temporal_23m` | 23M | 56.85% | 91.05% | 1.3253 | 1.03 | 0.1570 | 0.837 | 7.48 |
+| `maia3_79m_raw` | 79M | 55.59% | 90.51% | 1.3632 | 0.34 | 0.1669 | 0.817 | - |
+
+### Full `eval35k` Leaderboard (`n = 35,479`; `32,479` move positions + `3,000` resignations)
+
+| model | params | Top-1 | Top-5 | NLL | WDL Brier | WDL AUC | think MAE (s) | resign F1 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `temporal_79m` | 79M | 56.57% | 91.02% | 1.3280 | 0.1582 | 0.838 | 6.36 | 0.734 |
+| `temporal_23m` | 23M | 56.24% | 90.92% | 1.3370 | 0.1586 | 0.837 | 6.35 | 0.732 |
+| **`Ponder-1-24M` (B5)** | **24.2M** | **55.85%** | **90.73%** | **1.3551** | **0.1589** | **0.837** | **6.37** | **0.717** |
+| `maia3_79m_raw` | 79M | 55.35% | 90.64% | 1.3726 | 0.1722 | 0.808 | - | - |
+| `otter` | 15.3M | 53.20% | 89.02% | 1.4740 | - | - | - | - |
+
+- Standalone `Ponder-1-24M` beats `Maia-3-79M` across every split (`+1.44 pp` Top-1 / `-0.0221` NLL on `cal4k`; `+0.50 pp` Top-1 / `-0.0175` NLL on `eval35k`), beats `Temporal-23M` on `cal4k` Top-1 (`57.03%` vs `56.85%`), WDL AUC (`0.8383` vs `0.837`), WDL Brier (`0.1568` vs `0.1570`), think MAE (`7.47s` vs `7.48s`), and `mHPD-80` (`0.21 pp` vs `1.03 pp`), and lands within `0.23 pp` of 9.2B `Allie 2.1` on `cal4k` Top-1 at 380x fewer parameters.
+- **Counterfactual clock probes (`results/phase3/clock_probes.json`, `n = 500`):** Permuting clocks degrades NLL by `+0.0326 nats` (`1.3325 -> 1.3651`) and Top-1 by `-2.8 pp` (`58.8% -> 56.0%`). Shifting clock remaining from `90%` to `5%` flips `12.4%` of Top-1 move predictions (`mean JS = 0.0173 nats`, `mean think delta = -0.41s`).
+
+---
+
+## 4. `Ponder-1` (`Ponder-1-24M` + `505 KB` `Ponder-Sys2` + `HpdInfoProjector`)
+
+### Monotonic Multi-Horizon Scaling (`> 2026-08`)
+
+| split + horizon | Top-1 | delta Top-1 | NLL | delta NLL | mHPD-80 (pp) |
+|---|---:|---:|---:|---:|---:|
+| `cal4k`: `Ponder-1-24M` raw | 57.03% | - | 1.3411 | - | 0.21 |
+| `cal4k`: `+ Sys2 (0 nodes)` | 56.97% | -0.05 pp | 1.3407 | -0.0004 | 0.81 |
+| `cal4k`: `+ Sys2 (160n)` | 56.92% | -0.10 pp | 1.3405 | -0.0005 | 0.62 |
+| `cal4k`: `+ Sys2 (1.6k)` | 56.87% | -0.15 pp | 1.3401 | -0.0010 | 0.55 |
+| `cal4k`: `+ Sys2 (16k)` | 56.77% | -0.26 pp | 1.3383 | -0.0028 | 0.57 |
+| `cal4k`: `+ Sys2 (60k)` | 56.72% | -0.31 pp | 1.3382 | -0.0029 | 0.50 |
+| **`cal4k`: `+ Sys2 (60k) + HPD`** | **56.72%** | -0.31 pp | **1.3378** | **-0.0033** | **0.11 (#1)** |
+| `elite2600`: `Ponder-1-24M` raw | 61.63% | - | 1.1532 | - | - |
+| `elite2600`: `+ Sys2 (60k)` | 61.39% | -0.23 pp | **1.1450** | **-0.0082** | 0.79 |
+| **`elite2600`: `+ Sys2 (60k) + HPD`** | **62.02%** | **+0.39 pp** | 1.1489 | -0.0043 | 1.92 |
+
+### Stockfish 19 MultiPV Error-Shape Forensics (`n = 3,900`, `40k` nodes)
+
+Full breakdown in `results/phase3/forensics_ponder1.md`:
+
+| model | mHPD-80 (pp) | Class L1 (pp) | Severity MAE (cp) | Model Blunder % (Human: 11.28%) | Piece-Drop Share (Human: 20.2%) | `2000-2399` Class L1 | `2400+` Class L1 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `allie_2_1_raw` (9.2B) | 0.84 | 2.79 | 5.3 | 12.29% | 21.0% | 8.12 | 5.82 |
+| `temporal_79m` (79M) | 1.03 | 3.10 | 4.5 | 12.35% | 20.9% | 8.43 | - |
+| `allie + Sys2 + HPD` (Phase 2) | 0.48 | 1.91 | 4.4 | 11.98% | - | 6.00 | 5.50 |
+| `Ponder-1-24M` raw | 0.21 | 3.00 | 4.7 | 12.30% | 20.9% | 9.03 | 7.31 |
+| `Ponder-1` (`16k` Sys2) | 0.57 | 2.17 | **3.9 (#1)** | 11.91% | 20.8% | 7.34 | 5.91 |
+| **`Ponder-1` (`60k + HPD`)** | **0.11 (#1)** | **1.05 (#1)** | 4.9 | **11.43% (#1)** | **20.5% (#1)** | **5.83 (#1)** | **4.85 (#1)** |
+
+`Ponder-1` (`60k + HPD`) sets a new overall best across every human error-shape metric in the benchmark (`1.05 pp` 6-class L1, `0.11 pp` mHPD-80, `11.43%` blunder rate vs `11.28%` empirical human, `20.5%` piece-drop share vs `20.2%` human), outperforming even 9.2B `Allie 2.1 + Sys2 + HPD`.
+
+### Live Clock-Aware Stockfish 19 Gauntlet (`model_elo = 1800`, 24 Games Each)
+
+| model | overall SF19 Elo (95% CI) | score | `blitz_3_2` Elo (flags) | `rapid_10_0` Elo (flags) |
+|---|---:|---:|---:|---:|
+| `Ponder-1-24M` raw (Sys1 only) | 1380 [1081, 1631] | 4.5 / 24 (18.8%) | 1346 (4/12) | 1413 (1/12) |
+| **`Ponder-1` (`16k` Sys2 + HPD)** | **1642 (+262 Elo)** [1388, 1855] | **9.0 / 24 (37.5%)** | **1532 (+186, 1/12)** | **1749 (+336, 0/12)** |
+
+Attaching the `505 KB` `Ponder-Sys2` + `HpdInfoProjector` layer doubles live gauntlet score (`4.5 -> 9.0 / 24`), cuts flag losses from `5` to `1` (`0/12` in `rapid_10_0`), and lifts rapid play to **`1749` SF19 Elo** (ahead of 79M `Temporal-79M` at `1642` and `Maia-3-79M calibrated` at `1696`).

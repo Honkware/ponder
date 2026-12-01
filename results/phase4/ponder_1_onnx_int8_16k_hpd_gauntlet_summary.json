@@ -1,0 +1,69 @@
+{
+  "base_model": "onnx_sys1",
+  "by_time_control": {
+    "blitz_3_2": {
+      "flag_losses": 1,
+      "n_games": 12,
+      "rated_elo_estimate": {
+        "ci_hi": 1701.0948738183415,
+        "ci_lo": 1210.0005268476668,
+        "elo": 1474.2048563211372,
+        "is_extreme": false,
+        "n_boot": 2000,
+        "n_games": 12,
+        "se": 143.6834169669492,
+        "total_score": 3.0,
+        "win_rate": 0.25
+      },
+      "total_score": 3.0
+    },
+    "rapid_10_0": {
+      "flag_losses": 1,
+      "n_games": 12,
+      "rated_elo_estimate": {
+        "ci_hi": 1228.8863414917114,
+        "ci_lo": 850.6999323008287,
+        "elo": 1029.0040463252599,
+        "is_extreme": false,
+        "n_boot": 2000,
+        "n_games": 12,
+        "se": 261.43708670196906,
+        "total_score": 0.5,
+        "win_rate": 0.041666666666666664
+      },
+      "total_score": 0.5
+    }
+  },
+  "elapsed_s": 129.376,
+  "gpu": {
+    "cuda_available": true,
+    "device_name": "NVIDIA A100-SXM4-40GB",
+    "platform": "Linux-6.6.159+-x86_64-with-glibc2.39",
+    "python": "3.13.16",
+    "torch_version": "2.14.1+cu130",
+    "vram_total_mb": 40441.4
+  },
+  "keep_horizons": [
+    true,
+    true,
+    true,
+    false
+  ],
+  "label": "ponder_1_onnx_int8_16k_hpd",
+  "model_elo": 1800,
+  "n_games": 24,
+  "nodes_per_move": 30000,
+  "overall_rated_elo_estimate": {
+    "ci_hi": 1461.0087977904893,
+    "ci_lo": 1069.1410391782777,
+    "elo": 1308.918603904118,
+    "is_extreme": false,
+    "n_boot": 2000,
+    "n_games": 24,
+    "se": 115.24116936768633,
+    "total_score": 3.5,
+    "win_rate": 0.14583333333333334
+  },
+  "peak_vram_mb": 0.0,
+  "use_hpd": true
+}
