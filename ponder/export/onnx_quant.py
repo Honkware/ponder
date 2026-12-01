@@ -210,11 +210,17 @@ def _compress_onnx_weights_fp16(src_path: Path, dst_path: Path, min_elems: int =
     return dst_path
 
 
-def _bump_opset(model: Any, min_opset: int, min_ir: int) -> None:
+def _bump_opset(model: Any, min_opset: int, min_ir: int) -> Any:
+    import onnx
+
+    cur_opset = max(
+        (int(imp.version) for imp in model.opset_import if imp.domain in ("", "ai.onnx")),
+        default=0,
+    )
+    if cur_opset < min_opset:
+        model = onnx.version_converter.convert_version(model, int(min_opset))
     model.ir_version = max(int(model.ir_version), int(min_ir))
-    for imp in model.opset_import:
-        if imp.domain in ("", "ai.onnx"):
-            imp.version = max(int(imp.version), int(min_opset))
+    return model
 
 
 def _compress_onnx_weights_int8(src_path: Path, dst_path: Path, min_elems: int = 1024) -> Path:
@@ -227,7 +233,7 @@ def _compress_onnx_weights_int8(src_path: Path, dst_path: Path, min_elems: int =
     from onnx import TensorProto, helper, numpy_helper
 
     model = onnx.load(str(src_path))
-    _bump_opset(model, min_opset=17, min_ir=8)
+    model = _bump_opset(model, min_opset=17, min_ir=8)
     graph = model.graph
     dql_nodes: list[onnx.NodeProto] = []
     extra_inits: list[onnx.TensorProto] = []
@@ -286,7 +292,7 @@ def _compress_onnx_weights_fp8(src_path: Path, dst_path: Path, min_elems: int = 
     from onnx import TensorProto, helper, numpy_helper
 
     model = onnx.load(str(src_path))
-    _bump_opset(model, min_opset=21, min_ir=10)
+    model = _bump_opset(model, min_opset=21, min_ir=10)
     graph = model.graph
     dql_nodes: list[onnx.NodeProto] = []
     extra_inits: list[onnx.TensorProto] = []
@@ -356,7 +362,7 @@ def _compress_onnx_weights_int4(
     from onnx import TensorProto, helper, numpy_helper
 
     model = onnx.load(str(src_path))
-    _bump_opset(model, min_opset=21, min_ir=10)
+    model = _bump_opset(model, min_opset=21, min_ir=10)
     graph = model.graph
     dql_nodes: list[onnx.NodeProto] = []
     extra_inits: list[onnx.TensorProto] = []
