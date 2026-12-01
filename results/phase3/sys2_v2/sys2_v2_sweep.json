@@ -1,0 +1,41 @@
+[
+  {
+    "name": "sys2_v2_m96_3l",
+    "params": 328422,
+    "best_epoch": 9,
+    "onnx_mb": 1.369,
+    "total_bundle_mb": 26.445,
+    "within_budget": true,
+    "best_val_loss": 1.5124573390961416,
+    "best_val_move_nll": 1.3009578954763255,
+    "best_val_top1": 0.5645405272284627,
+    "ckpt": "/content/out/sys2_v2/sys2_v2_m96_3l/best_sys2.pt",
+    "onnx": "/content/out/sys2_v2/sys2_v2_m96_3l/sys2_v2_m96_3l.onnx"
+  },
+  {
+    "name": "sys2_v2_l128_3l",
+    "params": 577158,
+    "best_epoch": 10,
+    "onnx_mb": 2.318,
+    "total_bundle_mb": 27.394,
+    "within_budget": true,
+    "best_val_loss": 1.5125985617717579,
+    "best_val_move_nll": 1.300982787647269,
+    "best_val_top1": 0.56510777839658,
+    "ckpt": "/content/out/sys2_v2/sys2_v2_l128_3l/best_sys2.pt",
+    "onnx": "/content/out/sys2_v2/sys2_v2_l128_3l/sys2_v2_l128_3l.onnx"
+  },
+  {
+    "name": "sys2_v2_l128_4l_reg",
+    "params": 742534,
+    "best_epoch": 6,
+    "onnx_mb": 2.982,
+    "total_bundle_mb": 28.058,
+    "within_budget": true,
+    "best_val_loss": 1.5124763192496955,
+    "best_val_move_nll": 1.3008683013176687,
+    "best_val_top1": 0.5649186939726136,
+    "ckpt": "/content/out/sys2_v2/sys2_v2_l128_4l_reg/best_sys2.pt",
+    "onnx": "/content/out/sys2_v2/sys2_v2_l128_4l_reg/sys2_v2_l128_4l_reg.onnx"
+  }
+]

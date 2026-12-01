@@ -1,0 +1,69 @@
+{
+  "base_model": "onnx_sys1",
+  "by_time_control": {
+    "blitz_3_2": {
+      "flag_losses": 0,
+      "n_games": 12,
+      "rated_elo_estimate": {
+        "ci_hi": 1800.9238554720125,
+        "ci_lo": 1278.089278454574,
+        "elo": 1587.8751918182984,
+        "is_extreme": false,
+        "n_boot": 2000,
+        "n_games": 12,
+        "se": 138.12167640095927,
+        "total_score": 4.0,
+        "win_rate": 0.3333333333333333
+      },
+      "total_score": 4.0
+    },
+    "rapid_10_0": {
+      "flag_losses": 0,
+      "n_games": 12,
+      "rated_elo_estimate": {
+        "ci_hi": 1714.8853868277622,
+        "ci_lo": 902.1492558680504,
+        "elo": 1345.7104466986827,
+        "is_extreme": false,
+        "n_boot": 2000,
+        "n_games": 12,
+        "se": 157.0527730411755,
+        "total_score": 2.0,
+        "win_rate": 0.16666666666666666
+      },
+      "total_score": 2.0
+    }
+  },
+  "elapsed_s": 263.866,
+  "gpu": {
+    "cuda_available": true,
+    "device_name": "Tesla T4",
+    "platform": "Linux-6.6.159+-x86_64-with-glibc2.39",
+    "python": "3.13.16",
+    "torch_version": "2.14.1+cu130",
+    "vram_total_mb": 14912.7
+  },
+  "keep_horizons": [
+    true,
+    true,
+    true,
+    false
+  ],
+  "label": "ponder_1_v2_onnx_int8_16k_hpd",
+  "model_elo": 1800,
+  "n_games": 24,
+  "nodes_per_move": 30000,
+  "overall_rated_elo_estimate": {
+    "ci_hi": 1686.0645756574681,
+    "ci_lo": 1234.1412041444141,
+    "elo": 1474.2048563211372,
+    "is_extreme": false,
+    "n_boot": 2000,
+    "n_games": 24,
+    "se": 101.59951848138401,
+    "total_score": 6.0,
+    "win_rate": 0.25
+  },
+  "peak_vram_mb": 0.0,
+  "use_hpd": true
+}

@@ -54,7 +54,11 @@ Executed via `colab/phase2_gauntlet.py --base-model onnx_sys1 --base-onnx ponder
 All final artifacts are archived in the private HuggingFace model repository `Honkware/ponder-1-24m`:
 
 - `ponder_1_24m_int8.onnx` (`23.88 MB` - primary browser System-1 bundle)
-- `ponder_1_sys2.onnx` (`0.49 MB` - browser System-2 Set-Transformer reranker)
+- `ponder_1_sys2.onnx` (`0.49 MB` - default compact System-2 reranker; `25.57 MB` total bundle w/ SF19 WASM)
 - `ponder_1_hpd.json` (10-parameter convex HPD Information Projector)
-- `ponder_1_24m.pt` and `ponder_1_sys2.pt` (PyTorch FP32 reference checkpoints)
+- `ponder_1_sys2_v2_l128_3l.onnx` (`2.32 MB` - `217k` OOS v2 reranker; `27.39 MB` total bundle; `57.05%` `cal4k` Top-1, `1588` live Elo)
+- `ponder_1_sys2_v2_m96_3l.onnx` (`1.37 MB` - `217k` OOS v2 reranker; `26.45 MB` total bundle; `62.26% / 1.1391` `elite2600`)
+- `ponder_1_sys2_v2.onnx` (`2.98 MB` - `217k` OOS v2 `l128_4l_reg` reranker; `28.06 MB` total bundle; `1.35 pp` raw Class L1, `3.8 cp` severity MAE)
+- `ponder_1_24m.pt`, `ponder_1_sys2.pt`, `ponder_1_sys2_v2*.pt`, `ponder_1_hpd_v2.json`, and `sys2_v2_sweep.json`
 - `quant_sweep_cal4k.json`, `quant_sweep_cal4k.md`, `preds_cal4k_int8.parquet`, and `gauntlet_parity/`
+

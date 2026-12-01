@@ -90,3 +90,27 @@ Full breakdown in `results/phase3/forensics_ponder1.md`:
 | **`Ponder-1` (`16k` Sys2 + HPD)** | **1642 (+262 Elo)** [1388, 1855] | **9.0 / 24 (37.5%)** | **1532 (+186, 1/12)** | **1749 (+336, 0/12)** |
 
 Attaching the `505 KB` `Ponder-Sys2` + `HpdInfoProjector` layer doubles live gauntlet score (`4.5 -> 9.0 / 24`), cuts flag losses from `5` to `1` (`0/12` in `rapid_10_0`), and lifts rapid play to **`1749` SF19 Elo** (ahead of 79M `Temporal-79M` at `1642` and `Maia-3-79M calibrated` at `1696`).
+
+---
+
+## 5. Option 2: `Ponder-Sys2` v2 Scaling (`217k` Out-of-Sample Rows, 3-Architecture Sweep)
+
+To test whether scaling System-2 data and capacity eliminates the `-0.31 pp` `cal4k` Top-1 dip seen in v1 (`42.9k` rows, `107k` params), we built a strictly pre-cutoff (`<= 2026-08`) BOT/TOS-verified dataset of `217,144` positions across `2026-03`, `2026-05`, `2026-06`, and `2026-08` with all `69,173` System-1 training `game_id`s excluded (`199,784` train / `17,360` HPD calibration split; `9,421` elite `2600+` rows; `64,767` deep `>7s` thinks), annotated with 4-horizon Stockfish 19 ladders (`160 / 1.6k / 16k / 60k` nodes).
+
+All three v2 architectures stay under the `30.0 MB` browser bundle ceiling (`23.88 MB` Sys1 INT8 ONNX + Sys2 ONNX + `1.20 MB` SF19 WASM). Detailed JSON summaries and Stockfish 19 MultiPV forensics are archived in `results/phase3/sys2_v2/`.
+
+| variant | params | Sys2 ONNX | total bundle | pre-cutoff val NLL / Top-1 | `cal4k` (`60k` raw) | `elite2600` (`60k` raw / HPD) | `cal4k` raw Class L1 / Sev MAE | live SF19 gauntlet (`1800`, 24g) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `Ponder-1-24M` (Sys1 only) | - | - | 25.08 MB | - | 57.03% / 1.3411 | 61.63% / 1.1532 | 3.00 pp / 4.7 cp | 1380 (4.5/24, 5 flags) |
+| `Sys2` v1 (`64/2L`, 43k, +HPD) | 107k | 0.49 MB | 25.57 MB | - | 56.72% / 1.3378 | 62.02% / 1.1450 (1.1489 HPD) | 2.17 raw / 1.05 HPD | 1642 (9.0/24; 1749 rapid, 0 flags) |
+| `Sys2` v2 `m96_3l` (`delta_l2=5e-4`) | 328k | 1.37 MB | 26.45 MB | 1.3010 / 56.45% | 57.00% / 1.3386 | **62.10% / 1.1408 (62.26% / 1.1391)** | 1.68 pp / 4.2 cp | 1309 (3.5/24, `16k` raw) |
+| `Sys2` v2 `l128_3l` (`delta_l2=5e-4`) | 577k | 2.32 MB | 27.39 MB | 1.3010 / 56.51% | **57.05% / 1.3380** (57.13% bal HPD) | 61.71% / 1.1430 (62.10% @ `16k`) | 1.54 pp / 4.0 cp | **1588 (8.0/24; 1696 rapid, 0 flags)** |
+| `Sys2` v2 `l128_4l_reg` (`delta_l2=1.5e-3`) | 743k | 2.98 MB | 28.06 MB | **1.3009** / 56.49% | 56.95% / **1.3377** | 61.08% / 1.1465 (61.47% / 1.1437) | **1.35 pp / 3.8 cp** | 1269 PyT / 1474 ONNX INT8 (6.0/24) |
+
+Key takeaways from the v1 vs v2 comparison:
+
+- Scaling System-2 to `217k` strictly out-of-sample rows completely closes the `cal4k` Top-1 dip: `l128_3l` reaches `57.05% / 1.3380` raw (`57.13%` with speed-balanced HPD, `46.99%` on `>7s` deep thinks), beating standalone `Ponder-1-24M` (`57.03% / 1.3411`) on both Top-1 and NLL simultaneously.
+- Elite deep-think accuracy reaches a new high under `m96_3l`: `62.10% / 1.1408` raw (`63.41%` on `elite2600 >7s`) and `62.26% / 1.1391` (`+0.63 pp`, `-0.0141` NLL over standalone System-1) with HPD, while `l128_4l_reg` hits the tightest raw (pre-HPD) error shape (`1.35 pp` 6-class L1, `3.8 cp` severity MAE).
+- Raw `l128_3l` (`16k`, no HPD) delivers `8.0/24` (`1588` overall, `1696` rapid with `0/12` flags, `+208` Elo over standalone System-1), while v1 (`0.49 MB` + `ponder_1_hpd.json`) remains the leader on post-HPD calibration (`0.11 pp` mHPD-80, `1.05 pp` Class L1, `11.43%` blunder rate) and peak live gauntlet score (`9.0/24`, `1749` rapid) because `sys2_v2_hpd_cal`'s 4-month average Top-1 (`55.1%`, matching `eval35k`) sits below `cal4k`'s easier rapid sample (`57.0%`).
+- Because each variant leads a distinct axis under the `30 MB` budget, `ponder_1_sys2.onnx` (v1, `0.49 MB`) stays the default compact human-fidelity release in `Honkware/ponder-1-24m`, with `ponder_1_sys2_v2_l128_3l.onnx` (`2.32 MB`), `ponder_1_sys2_v2_m96_3l.onnx` (`1.37 MB`), and `ponder_1_sys2_v2.onnx` (`2.98 MB`) published alongside it as drop-in upgrades.
+
