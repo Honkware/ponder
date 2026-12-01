@@ -224,10 +224,11 @@ def _bump_opset(model: Any, min_opset: int, min_ir: int) -> Any:
 
 
 def _compress_onnx_weights_int8(src_path: Path, dst_path: Path, min_elems: int = 1024) -> Path:
-    """Store large 2D+ FP32 initializers in-place as symmetric per-channel INT8 + DequantizeLinear.
+    """Store large 2D+ FP32 initializers in-place as symmetric per-channel INT8 + Cast/Mul.
 
     Compressing initializers in-place preserves weight sharing in looped architectures
-    (such as looped_gab) instead of duplicating weights per loop unroll.
+    (such as looped_gab) instead of duplicating weights per loop unroll, while Cast+Mul
+    lets ONNX Runtime constant-fold dequantization once at session init for <50 ms CPU latency.
     """
     import onnx
     from onnx import TensorProto, helper, numpy_helper
@@ -235,7 +236,7 @@ def _compress_onnx_weights_int8(src_path: Path, dst_path: Path, min_elems: int =
     model = onnx.load(str(src_path))
     model = _bump_opset(model, min_opset=17, min_ir=8)
     graph = model.graph
-    dql_nodes: list[onnx.NodeProto] = []
+    deq_nodes: list[onnx.NodeProto] = []
     extra_inits: list[onnx.TensorProto] = []
     replaced: dict[str, str] = {}
 
@@ -250,22 +251,17 @@ def _compress_onnx_weights_int8(src_path: Path, dst_path: Path, min_elems: int =
         scales = np.maximum(np.abs(flat).max(axis=1) / 127.0, 1e-8).astype(np.float32)
         bcast = scales.reshape((arr.shape[0],) + (1,) * (arr.ndim - 1))
         q = np.clip(np.round(arr / bcast), -127.0, 127.0).astype(np.int8)
-        zp = np.zeros(arr.shape[0], dtype=np.int8)
 
         q_name = f"{orig_name}__int8"
+        f_name = f"{orig_name}__int8_f32"
         s_name = f"{orig_name}__int8_scale"
-        z_name = f"{orig_name}__int8_zp"
         graph.initializer[idx].CopyFrom(numpy_helper.from_array(q, name=q_name))
-        extra_inits.append(numpy_helper.from_array(scales, name=s_name))
-        extra_inits.append(numpy_helper.from_array(zp, name=z_name))
-        dql_nodes.append(
-            helper.make_node(
-                "DequantizeLinear",
-                inputs=[q_name, s_name, z_name],
-                outputs=[orig_name],
-                axis=0,
-                name=f"DqlInt8_{orig_name}",
-            )
+        extra_inits.append(numpy_helper.from_array(bcast, name=s_name))
+        deq_nodes.append(
+            helper.make_node("Cast", inputs=[q_name], outputs=[f_name], to=TensorProto.FLOAT, name=f"CastInt8_{orig_name}")
+        )
+        deq_nodes.append(
+            helper.make_node("Mul", inputs=[f_name, s_name], outputs=[orig_name], name=f"ScaleInt8_{orig_name}")
         )
         replaced[orig_name] = q_name
 
@@ -274,10 +270,10 @@ def _compress_onnx_weights_int8(src_path: Path, dst_path: Path, min_elems: int =
     del graph.input[:]
     graph.input.extend(kept_inputs)
 
-    if dql_nodes:
+    if deq_nodes:
         existing = list(graph.node)
         del graph.node[:]
-        graph.node.extend(dql_nodes)
+        graph.node.extend(deq_nodes)
         graph.node.extend(existing)
 
     dst_path.parent.mkdir(parents=True, exist_ok=True)
@@ -286,7 +282,7 @@ def _compress_onnx_weights_int8(src_path: Path, dst_path: Path, min_elems: int =
 
 
 def _compress_onnx_weights_fp8(src_path: Path, dst_path: Path, min_elems: int = 1024) -> Path:
-    """Store large 2D+ FP32 initializers in-place as per-channel FLOAT8E4M3FN + DequantizeLinear."""
+    """Store large 2D+ FP32 initializers in-place as per-channel FLOAT8E4M3FN + Cast/Mul."""
     import ml_dtypes  # type: ignore[import-not-found]
     import onnx
     from onnx import TensorProto, helper, numpy_helper
@@ -294,7 +290,7 @@ def _compress_onnx_weights_fp8(src_path: Path, dst_path: Path, min_elems: int = 
     model = onnx.load(str(src_path))
     model = _bump_opset(model, min_opset=21, min_ir=10)
     graph = model.graph
-    dql_nodes: list[onnx.NodeProto] = []
+    deq_nodes: list[onnx.NodeProto] = []
     extra_inits: list[onnx.TensorProto] = []
     replaced: dict[str, str] = {}
 
@@ -311,18 +307,16 @@ def _compress_onnx_weights_fp8(src_path: Path, dst_path: Path, min_elems: int = 
         q = np.clip(arr / bcast, -448.0, 448.0).astype(ml_dtypes.float8_e4m3fn)
 
         q_name = f"{orig_name}__fp8"
+        f_name = f"{orig_name}__fp8_f32"
         s_name = f"{orig_name}__fp8_scale"
         t_q = helper.make_tensor(q_name, TensorProto.FLOAT8E4M3FN, list(arr.shape), q.tobytes(), raw=True)
         graph.initializer[idx].CopyFrom(t_q)
-        extra_inits.append(numpy_helper.from_array(scales, name=s_name))
-        dql_nodes.append(
-            helper.make_node(
-                "DequantizeLinear",
-                inputs=[q_name, s_name],
-                outputs=[orig_name],
-                axis=0,
-                name=f"DqlFp8_{orig_name}",
-            )
+        extra_inits.append(numpy_helper.from_array(bcast, name=s_name))
+        deq_nodes.append(
+            helper.make_node("Cast", inputs=[q_name], outputs=[f_name], to=TensorProto.FLOAT, name=f"CastFp8_{orig_name}")
+        )
+        deq_nodes.append(
+            helper.make_node("Mul", inputs=[f_name, s_name], outputs=[orig_name], name=f"ScaleFp8_{orig_name}")
         )
         replaced[orig_name] = q_name
 
@@ -331,10 +325,10 @@ def _compress_onnx_weights_fp8(src_path: Path, dst_path: Path, min_elems: int = 
     del graph.input[:]
     graph.input.extend(kept_inputs)
 
-    if dql_nodes:
+    if deq_nodes:
         existing = list(graph.node)
         del graph.node[:]
-        graph.node.extend(dql_nodes)
+        graph.node.extend(deq_nodes)
         graph.node.extend(existing)
 
     dst_path.parent.mkdir(parents=True, exist_ok=True)
