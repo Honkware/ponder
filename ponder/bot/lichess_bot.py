@@ -83,7 +83,7 @@ class BotAccountConfig:
     auto_challenge_interval_s: float = 60.0
     auto_challenge_timeout_s: float = 25.0
     auto_challenge_cooldown_s: float = 1800.0
-    auto_challenge_elo_window: int = 350
+    auto_challenge_elo_window: int = 500
     auto_challenge_tcs: tuple[tuple[str, int, int], ...] = (
         ("blitz", 180, 0),
         ("blitz", 180, 2),
@@ -137,16 +137,16 @@ def select_bot_opponent(
     self_id: str,
     speed: str,
     target_elo: int,
-    elo_window: int = 350,
+    elo_window: int = 500,
     cooldowns: dict[str, float] | None = None,
     now: float = 0.0,
     rng: np.random.Generator | None = None,
 ) -> tuple[str, int] | None:
-    """Pick a polite online BOT opponent near target_elo, respecting per-bot cooldowns."""
+    """Pick a random online BOT opponent within our fair rating band, respecting per-bot cooldowns."""
     self_key = self_id.lower()
     cd = cooldowns or {}
-    strict: list[tuple[int, str, int]] = []
-    wide: list[tuple[int, str, int]] = []
+    strict: list[tuple[str, int]] = []
+    wide: list[tuple[str, int]] = []
     for bot in online_bots:
         if str(bot.get("title") or "").upper() != "BOT":
             continue
@@ -163,21 +163,19 @@ def select_bot_opponent(
         if rating is None:
             continue
         r = int(rating)
-        if r < 1700 or r > 2900:
+        if r < 1600 or r > 2850:
             continue
         diff = abs(r - int(target_elo))
         if diff <= elo_window:
-            strict.append((diff, uname, r))
-        elif diff <= elo_window + 200:
-            wide.append((diff, uname, r))
+            strict.append((uname, r))
+        elif diff <= elo_window + 250:
+            wide.append((uname, r))
 
     pool = strict if strict else wide
     if not pool:
         return None
-    pool.sort(key=lambda item: (item[0], item[1].lower()))
-    top = pool[:30]
     gen = rng if rng is not None else np.random.default_rng()
-    _, chosen_name, chosen_rating = top[int(gen.integers(0, len(top)))]
+    chosen_name, chosen_rating = pool[int(gen.integers(0, len(pool)))]
     return chosen_name, chosen_rating
 
 
