@@ -595,6 +595,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--stockfish", default="", help="Optional Stockfish 19 binary path")
     ap.add_argument("--horizons", default="1,1,1,0", help="4 comma-separated horizon flags")
     ap.add_argument("--threads", type=int, default=2, help="ONNX Runtime intra-op CPU threads")
+    ap.add_argument(
+        "--tactical-beta",
+        type=float,
+        default=0.020,
+        help="Max CPL penalty per centipawn at 2800 Elo (0 disables; ramps from --tactical-floor)",
+    )
+    ap.add_argument("--tactical-floor", type=int, default=2000, help="Elo below which tactical CPL filtering is off")
     ap.add_argument("--no-think-sleep", action="store_true", help="Disable human think-time pacing")
     ap.add_argument("--health-port", type=int, default=int(os.environ.get("PORT", "0")), help="Optional HTTP status port (e.g. 7860)")
     args = ap.parse_args(argv)
@@ -627,6 +634,8 @@ def main(argv: list[str] | None = None) -> int:
         stockfish_path=str(eng_cfg.get("stockfish", args.stockfish)) or None,
         keep_horizons=parse_horizon_flags(str(eng_cfg.get("horizons", args.horizons))),
         threads=int(eng_cfg.get("threads", args.threads)),
+        elo_tactical_floor=int(eng_cfg.get("tactical_floor", args.tactical_floor)),
+        elo_tactical_max_beta=float(eng_cfg.get("tactical_beta", args.tactical_beta)),
     )
     runner = LichessBotRunner(
         engine,

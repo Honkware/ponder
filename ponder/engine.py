@@ -142,6 +142,8 @@ class PonderEngine:
         keep_horizons: tuple[bool, bool, bool, bool] = (True, True, True, False),
         threads: int | None = None,
         sf_hash_mb: int = 32,
+        elo_tactical_floor: int = 2000,
+        elo_tactical_max_beta: float = 0.0,
         name: str | None = None,
     ) -> PonderEngine:
         sys1_path = resolve_artifact(sys1_file, repo_id=repo_id)
@@ -166,6 +168,8 @@ class PonderEngine:
                 keep_horizons=keep_horizons,
                 hpd_projector=hpd,
                 sf_hash_mb=sf_hash_mb,
+                elo_tactical_floor=elo_tactical_floor,
+                elo_tactical_max_beta=elo_tactical_max_beta,
             )
 
         engine_name = name or f"Ponder ({sys1_path.stem})"

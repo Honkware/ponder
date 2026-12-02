@@ -49,6 +49,8 @@ class Sys2RerankedAdapter(BaseAdapter):
         style_vec: np.ndarray | None = None,
         device: str = "cpu",
         sf_hash_mb: int = 32,
+        elo_tactical_floor: int = 2000,
+        elo_tactical_max_beta: float = 0.0,
         name: str | None = None,
     ) -> None:
         self.base_adapter = base_adapter
@@ -59,6 +61,8 @@ class Sys2RerankedAdapter(BaseAdapter):
         self.keep_horizons = tuple(bool(x) for x in keep_horizons)
         self.hpd_projector = hpd_projector
         self.style_vec = None if style_vec is None else np.asarray(style_vec, dtype=np.float32)
+        self.elo_tactical_floor = int(elo_tactical_floor)
+        self.elo_tactical_max_beta = max(0.0, float(elo_tactical_max_beta))
         self.name = name or f"{base_adapter.name}_sys2"
         self.blunder_reply_nodes = 0
         self.fast_path_top1 = 0.92
@@ -77,6 +81,17 @@ class Sys2RerankedAdapter(BaseAdapter):
                 hash_mb=sf_hash_mb,
             )
 
+    def _effective_tactical_beta(self, pos: EvalPosition) -> float:
+        if self.elo_tactical_max_beta <= 0.0 or pos.self_elo <= self.elo_tactical_floor:
+            return 0.0
+        span = max(1.0, 2800.0 - float(self.elo_tactical_floor))
+        elo_frac = min(1.0, float(pos.self_elo - self.elo_tactical_floor) / span)
+        if pos.self_clock_before is None:
+            clk_frac = 1.0
+        else:
+            clk_frac = 0.25 + 0.75 * min(1.0, max(0.0, float(pos.self_clock_before)) / 30.0)
+        return self.elo_tactical_max_beta * elo_frac * clk_frac
+
     def close(self) -> None:
         if self._sf is not None:
             self._sf.close()
@@ -93,7 +108,9 @@ class Sys2RerankedAdapter(BaseAdapter):
             return base_pred
 
         ordered = sorted(base_pred.move_probs.items(), key=lambda kv: (-kv[1], kv[0]))
-        if legal_count <= 2 or (ordered and ordered[0][1] >= self.fast_path_top1):
+        tactical_beta = self._effective_tactical_beta(pos)
+        fast_path_cut = max(self.fast_path_top1, 0.98) if tactical_beta > 0.0 else self.fast_path_top1
+        if legal_count <= 2 or (ordered and ordered[0][1] >= fast_path_cut):
             return base_pred
 
         sf_res = None
@@ -187,6 +204,15 @@ class Sys2RerankedAdapter(BaseAdapter):
                 elo_band=hpd_elo_band(pos.self_elo),
                 speed_group=coarse_speed(pos.speed),
             )
+
+        if tactical_beta > 0.0 and ex.cpls is not None and sf_res is not None:
+            cpls_valid = np.clip(ex.cpls[:n_valid].astype(np.float64), 0.0, 600.0)
+            logits = np.log(np.maximum(valid_probs, 1e-12)) - tactical_beta * cpls_valid
+            logits -= float(np.max(logits))
+            weights = np.exp(logits)
+            w_sum = float(np.sum(weights))
+            if w_sum > 0.0 and np.isfinite(w_sum):
+                valid_probs = weights / w_sum
 
         top_set = set(valid_moves)
         tail_mass = sum(p for m, p in base_pred.move_probs.items() if m not in top_set)
