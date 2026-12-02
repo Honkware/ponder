@@ -5,6 +5,7 @@ import glob
 import json
 import math
 import re
+import shutil
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -1731,7 +1732,7 @@ def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
                         print(f"[sys1:{cfg.arm}] synced best.pt@{global_step} -> {cfg.hf_repo}/{prefix}", flush=True)
 
             if cfg.save_every > 0 and global_step % cfg.save_every == 0:
-                save_training_checkpoint(
+                step_ckpt = save_training_checkpoint(
                     out_dir / f"step_{global_step:06d}.pt",
                     model=model,
                     optimizer=optimizer,
@@ -1742,6 +1743,26 @@ def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
                     best_val_loss=best_val_loss,
                     metrics=step_record,
                 )
+                latest_snap = out_dir / "latest.pt"
+                shutil.copy2(step_ckpt, latest_snap)
+                if cfg.hf_repo:
+                    try:
+                        from huggingface_hub import HfApi
+
+                        api = HfApi()
+                        api.create_repo(cfg.hf_repo, repo_type="model", private=True, exist_ok=True)
+                        prefix = (cfg.hf_subdir or cfg.arm).strip("/")
+                        for local_p in (latest_snap, metrics_path):
+                            if local_p.exists():
+                                api.upload_file(
+                                    path_or_fileobj=str(local_p),
+                                    path_in_repo=f"{prefix}/{local_p.name}",
+                                    repo_id=cfg.hf_repo,
+                                    repo_type="model",
+                                )
+                        print(f"[sys1:{cfg.arm}] synced latest.pt@{global_step} -> {cfg.hf_repo}/{prefix}", flush=True)
+                    except (OSError, RuntimeError, ValueError) as exc:
+                        print(f"[sys1:{cfg.arm}] warning: failed to sync latest.pt@{global_step}: {exc}", flush=True)
 
     # Flush any partial grad accumulation step if the dataset was smaller than grad_accum.
     if accum_count > 0 and global_step < target_steps:
