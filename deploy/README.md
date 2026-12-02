@@ -89,7 +89,7 @@ Run this in [Google Cloud Shell](https://shell.cloud.google.com) (already authen
 
 ```bash
 export LICHESS_BOT_TOKEN="lip_YOUR_TOKEN"
-# export HF_TOKEN="hf_YOUR_TOKEN"  # only needed while HF repo is private
+curl -fsSL https://raw.githubusercontent.com/Honkware/ponder/main/deploy/gcp-startup.sh -o startup.sh
 
 gcloud compute instances create ponder-bot \
   --zone=us-central1-a \
@@ -99,19 +99,7 @@ gcloud compute instances create ponder-bot \
   --network-tier=STANDARD \
   --image-family=ubuntu-2404-lts-amd64 \
   --image-project=ubuntu-os-cloud \
-  --metadata=startup-script="#!/bin/bash
-set -e
-apt-get update && apt-get install -y docker.io git
-systemctl enable --now docker
-git clone https://github.com/Honkware/ponder.git /opt/ponder || (cd /opt/ponder && git pull)
-docker build -f /opt/ponder/deploy/Dockerfile -t ponder-bot /opt/ponder
-docker rm -f ponder-bot || true
-docker run -d --name ponder-bot --restart unless-stopped \
-  -e LICHESS_BOT_TOKEN='${LICHESS_BOT_TOKEN}' \
-  -e HF_TOKEN='${HF_TOKEN:-}' \
-  -e PONDER_MODE='adaptive' \
-  -e PONDER_THREADS='2' \
-  ponder-bot
-"
+  --metadata="lichess-bot-token=${LICHESS_BOT_TOKEN}" \
+  --metadata-from-file=startup-script=startup.sh
 ```
 
