@@ -49,9 +49,9 @@ Executed via `colab/phase2_gauntlet.py --base-model onnx_sys1 --base-onnx ponder
 
 ---
 
-## 4. Published Private Release Bundle (`Honkware/ponder-1-24m`)
+## 4. Published Private Release Bundle (`Honkware/ponder-24m`)
 
-All final artifacts are archived in the private HuggingFace model repository `Honkware/ponder-1-24m`:
+All final artifacts are archived in the private HuggingFace model repository `Honkware/ponder-24m`:
 
 - `ponder_1_24m_int8.onnx` (`23.88 MB` - primary browser System-1 bundle)
 - `ponder_1_sys2.onnx` (`0.49 MB` - default compact System-2 reranker; `25.57 MB` total bundle w/ SF19 WASM)
