@@ -166,3 +166,41 @@ def test_lichess_bot_elo_resolution_challenges_clocks_and_config(tmp_path: Path,
     eng, accts = load_bot_config_file(cfg_path)
     assert eng["repo"] == "Honkware/ponder-51m"
     assert len(accts) == 1 and accts[0].token == "lip_test_123"
+
+
+def test_select_bot_opponent_filters_self_cooldown_and_elo_window() -> None:
+    from ponder.bot.lichess_bot import select_bot_opponent
+
+    online = [
+        {"id": "ponderbot", "username": "PonderBot", "title": "BOT", "perfs": {"blitz": {"rating": 2400}}},
+        {"id": "human1", "username": "Human1", "title": None, "perfs": {"blitz": {"rating": 2400}}},
+        {"id": "sf_monster", "username": "SF_Monster", "title": "BOT", "perfs": {"blitz": {"rating": 3250}}},
+        {"id": "cool_bot", "username": "Cool_Bot", "title": "BOT", "perfs": {"blitz": {"rating": 2380}}},
+        {"id": "fair_bot", "username": "Fair_Bot", "title": "BOT", "perfs": {"blitz": {"rating": 2420}}},
+    ]
+    rng = np.random.default_rng(7)
+    pick = select_bot_opponent(
+        online,
+        self_id="ponderbot",
+        speed="blitz",
+        target_elo=2400,
+        elo_window=350,
+        cooldowns={"cool_bot": 500.0},
+        now=100.0,
+        rng=rng,
+    )
+    assert pick == ("Fair_Bot", 2420)
+
+    # Once Fair_Bot is also on cooldown, no valid candidate remains.
+    pick2 = select_bot_opponent(
+        online,
+        self_id="ponderbot",
+        speed="blitz",
+        target_elo=2400,
+        elo_window=350,
+        cooldowns={"cool_bot": 500.0, "fair_bot": 500.0},
+        now=100.0,
+        rng=rng,
+    )
+    assert pick2 is None
+

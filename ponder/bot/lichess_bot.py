@@ -77,6 +77,18 @@ class BotAccountConfig:
     resign_min_ply: int = 24
     allow_elo_chat_override: bool = True
     bot_max_strength: bool = True
+    auto_challenge_bots: bool = False
+    max_bot_games: int = 1
+    auto_challenge_rated: bool = True
+    auto_challenge_interval_s: float = 45.0
+    auto_challenge_timeout_s: float = 25.0
+    auto_challenge_cooldown_s: float = 1800.0
+    auto_challenge_elo_window: int = 350
+    auto_challenge_tcs: tuple[tuple[str, int, int], ...] = (
+        ("blitz", 180, 2),
+        ("blitz", 300, 3),
+        ("rapid", 600, 0),
+    )
     greeting: str = ""
 
     def __post_init__(self) -> None:
@@ -85,6 +97,7 @@ class BotAccountConfig:
         self.target_elo = max(400, min(2800, int(self.target_elo)))
         self.min_elo = max(400, min(2800, int(self.min_elo)))
         self.max_elo = max(self.min_elo, min(2800, int(self.max_elo)))
+        self.max_bot_games = max(1, int(self.max_bot_games))
 
 
 def resolve_game_elos(
@@ -114,6 +127,56 @@ def resolve_game_elos(
         return max(cfg.min_elo, min(cfg.max_elo, own)), opp
     # adaptive (or adaptive_casual in casual games)
     return opp, opp
+
+
+def select_bot_opponent(
+    online_bots: list[dict[str, Any]],
+    *,
+    self_id: str,
+    speed: str,
+    target_elo: int,
+    elo_window: int = 350,
+    cooldowns: dict[str, float] | None = None,
+    now: float = 0.0,
+    rng: np.random.Generator | None = None,
+) -> tuple[str, int] | None:
+    """Pick a polite online BOT opponent near target_elo, respecting per-bot cooldowns."""
+    self_key = self_id.lower()
+    cd = cooldowns or {}
+    strict: list[tuple[int, str, int]] = []
+    wide: list[tuple[int, str, int]] = []
+    for bot in online_bots:
+        if str(bot.get("title") or "").upper() != "BOT":
+            continue
+        if bot.get("disabled") or bot.get("tosViolation"):
+            continue
+        uid = str(bot.get("id") or bot.get("username") or "").strip()
+        uname = str(bot.get("username") or uid).strip()
+        if not uid or uid.lower() == self_key:
+            continue
+        if cd.get(uid.lower(), 0.0) > now:
+            continue
+        perf = (bot.get("perfs") or {}).get(speed) or {}
+        rating = perf.get("rating")
+        if rating is None:
+            continue
+        r = int(rating)
+        if r < 1700 or r > 2900:
+            continue
+        diff = abs(r - int(target_elo))
+        if diff <= elo_window:
+            strict.append((diff, uname, r))
+        elif diff <= elo_window + 200:
+            wide.append((diff, uname, r))
+
+    pool = strict if strict else wide
+    if not pool:
+        return None
+    pool.sort(key=lambda item: (item[0], item[1].lower()))
+    top = pool[:10]
+    gen = rng if rng is not None else np.random.default_rng()
+    _, chosen_name, chosen_rating = top[int(gen.integers(0, len(top)))]
+    return chosen_name, chosen_rating
 
 
 def evaluate_challenge(
@@ -160,6 +223,23 @@ class LichessApiClient:
         req = urllib.request.Request(f"{self.base_url}/api/account", headers=self._headers())
         with urllib.request.urlopen(req, timeout=20) as resp:
             return json.loads(resp.read().decode("utf-8"))
+
+    def get_online_bots(self, nb: int = 60) -> list[dict[str, Any]]:
+        url = f"{self.base_url}/api/bot/online?nb={max(1, int(nb))}"
+        req = urllib.request.Request(url, headers=self._headers(accept="application/x-ndjson"))
+        bots: list[dict[str, Any]] = []
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            for raw in resp:
+                text = raw.decode("utf-8", errors="replace").strip()
+                if not text:
+                    continue
+                try:
+                    obj = json.loads(text)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(obj, dict):
+                    bots.append(obj)
+        return bots
 
     def post(self, path: str, data: dict[str, str] | None = None) -> tuple[int, str]:
         url = f"{self.base_url}{path}"
@@ -259,6 +339,11 @@ class LichessBotRunner:
         self._started_at = time.time()
         self._stats_lock = threading.Lock()
         self._active_games: dict[str, set[str]] = {}
+        self._active_bot_games: dict[str, set[str]] = {}
+        self._last_bot_game_end: dict[str, float] = {}
+        self._outbound_challenge_id: dict[str, str | None] = {}
+        self._outbound_declined: dict[str, threading.Event] = {}
+        self._account_ids: dict[int, str] = {}
         self._games_finished = 0
         self._moves_played = 0
         self._bot_usernames: list[str] = []
@@ -266,11 +351,13 @@ class LichessBotRunner:
     def status_payload(self) -> dict[str, Any]:
         with self._stats_lock:
             active_total = sum(len(s) for s in self._active_games.values())
+            active_bots = sum(len(s) for s in self._active_bot_games.values())
             return {
                 "status": "ok",
                 "engine": self.engine.name,
                 "bots": list(self._bot_usernames),
                 "active_games": active_total,
+                "active_bot_games": active_bots,
                 "games_finished": self._games_finished,
                 "moves_played": self._moves_played,
                 "uptime_s": round(time.time() - self._started_at, 1),
@@ -345,6 +432,9 @@ class LichessBotRunner:
                         bot_elo = black.get("rating")
                         challenger_elo = white.get("rating")
                         opponent_is_bot = str(white.get("title") or "").upper() == "BOT"
+                    if opponent_is_bot:
+                        with self._stats_lock:
+                            self._active_bot_games.setdefault(bot_id, set()).add(game_id)
                     clock = event.get("clock") or {}
                     tc_base = max(10, int(round(int(clock.get("initial", 600000)) / 1000.0)))
                     tc_inc = max(0, int(round(int(clock.get("increment", 0)) / 1000.0)))
@@ -468,9 +558,148 @@ class LichessBotRunner:
         finally:
             with self._stats_lock:
                 self._active_games.setdefault(bot_id, set()).discard(game_id)
+                bot_set = self._active_bot_games.setdefault(bot_id, set())
+                was_bot_game = game_id in bot_set or opponent_is_bot
+                bot_set.discard(game_id)
+                if was_bot_game:
+                    self._last_bot_game_end[bot_id] = time.monotonic()
                 self._games_finished += 1
 
-    def _run_account_loop(self, cfg: BotAccountConfig) -> None:
+    def _auto_challenge_loop(self, acct_idx: int, cfg: BotAccountConfig) -> None:
+        api = LichessApiClient(cfg.token, base_url=self.base_url)
+        cooldowns: dict[str, float] = {}
+        tc_idx = 0
+        cached_perfs: dict[str, Any] = {}
+        last_acct_fetch = 0.0
+
+        # Wait briefly for account loop to connect and identify bot_id.
+        if self.stop_event.wait(15.0):
+            return
+
+        while not self.stop_event.is_set():
+            with self._stats_lock:
+                bot_id = self._account_ids.get(acct_idx)
+            if not bot_id:
+                self.stop_event.wait(3.0)
+                continue
+
+            with self._stats_lock:
+                n_active = len(self._active_games.get(bot_id, set()))
+                n_bot = len(self._active_bot_games.get(bot_id, set()))
+                last_end = self._last_bot_game_end.get(bot_id, 0.0)
+
+            if n_bot >= cfg.max_bot_games or n_active >= cfg.max_concurrent_games:
+                self.stop_event.wait(5.0)
+                continue
+
+            since_end = time.monotonic() - last_end
+            if last_end > 0.0 and since_end < cfg.auto_challenge_interval_s:
+                self.stop_event.wait(min(5.0, cfg.auto_challenge_interval_s - since_end))
+                continue
+
+            try:
+                now = time.monotonic()
+                if now - last_acct_fetch > 600.0 or not cached_perfs:
+                    acct = api.get_account()
+                    cached_perfs = dict(acct.get("perfs") or {})
+                    last_acct_fetch = now
+
+                speed, limit_s, inc_s = cfg.auto_challenge_tcs[tc_idx % len(cfg.auto_challenge_tcs)]
+                tc_idx += 1
+                perf = cached_perfs.get(speed) or {}
+                own_games = int(perf.get("games", 0))
+                target_elo = int(perf["rating"]) if own_games >= 5 and perf.get("rating") else 2350
+
+                online = api.get_online_bots(nb=60)
+                pick = select_bot_opponent(
+                    online,
+                    self_id=bot_id,
+                    speed=speed,
+                    target_elo=target_elo,
+                    elo_window=cfg.auto_challenge_elo_window,
+                    cooldowns=cooldowns,
+                    now=now,
+                    rng=self._rng,
+                )
+                if pick is None:
+                    self.stop_event.wait(30.0)
+                    continue
+
+                opp_name, opp_rating = pick
+                cooldowns[opp_name.lower()] = now + cfg.auto_challenge_cooldown_s
+
+                # Re-check bot slot right before posting to avoid races with inbound bot challenges.
+                with self._stats_lock:
+                    if len(self._active_bot_games.get(bot_id, set())) >= cfg.max_bot_games:
+                        continue
+                    declined_ev = self._outbound_declined.setdefault(bot_id, threading.Event())
+                    declined_ev.clear()
+
+                log.info(
+                    "[%s] Auto-challenging BOT %s (%d %s, %d+%d %s)",
+                    bot_id,
+                    opp_name,
+                    opp_rating,
+                    speed,
+                    limit_s // 60,
+                    inc_s,
+                    "rated" if cfg.auto_challenge_rated else "casual",
+                )
+                code, body = api.post(
+                    f"/api/challenge/{urllib.parse.quote(opp_name)}",
+                    {
+                        "rated": "true" if cfg.auto_challenge_rated else "false",
+                        "clock.limit": str(limit_s),
+                        "clock.increment": str(inc_s),
+                        "variant": "standard",
+                        "color": "random",
+                    },
+                )
+                if code == 429:
+                    log.warning("[%s] Auto-challenge rate-limited (HTTP 429); backing off 120s", bot_id)
+                    self.stop_event.wait(120.0)
+                    continue
+                if code >= 400:
+                    log.info("[%s] Outbound challenge to %s failed (HTTP %d): %s", bot_id, opp_name, code, body[:160])
+                    self.stop_event.wait(12.0)
+                    continue
+
+                ch_id = ""
+                try:
+                    ch_obj = json.loads(body)
+                    ch_id = str((ch_obj.get("challenge") or ch_obj).get("id") or "")
+                except json.JSONDecodeError:
+                    ch_id = ""
+
+                with self._stats_lock:
+                    self._outbound_challenge_id[bot_id] = ch_id or None
+
+                deadline = time.monotonic() + cfg.auto_challenge_timeout_s
+                accepted = False
+                while not self.stop_event.is_set() and time.monotonic() < deadline:
+                    with self._stats_lock:
+                        if len(self._active_bot_games.get(bot_id, set())) >= cfg.max_bot_games:
+                            accepted = True
+                            break
+                        if self._outbound_challenge_id.get(bot_id) is None:
+                            break
+                    if declined_ev.is_set():
+                        break
+                    self.stop_event.wait(1.0)
+
+                with self._stats_lock:
+                    pending_id = self._outbound_challenge_id.get(bot_id)
+                    self._outbound_challenge_id[bot_id] = None
+
+                if not accepted and pending_id:
+                    log.info("[%s] Canceling unanswered outbound challenge %s to %s", bot_id, pending_id, opp_name)
+                    api.post(f"/api/challenge/{pending_id}/cancel")
+                    self.stop_event.wait(10.0)
+            except Exception as exc:
+                log.warning("[%s] Auto-challenge error (%s); retrying in 30s", bot_id, exc)
+                self.stop_event.wait(30.0)
+
+    def _run_account_loop(self, acct_idx: int, cfg: BotAccountConfig) -> None:
         api = LichessApiClient(cfg.token, base_url=self.base_url)
         backoff = 2.0
         bot_id = "unknown"
@@ -487,9 +716,11 @@ class LichessBotRunner:
                         title,
                     )
                 with self._stats_lock:
+                    self._account_ids[acct_idx] = bot_id
                     if bot_id not in self._bot_usernames:
                         self._bot_usernames.append(bot_id)
                     self._active_games.setdefault(bot_id, set())
+                    self._active_bot_games.setdefault(bot_id, set())
 
                 log.info("[%s] Connected event stream (mode=%s)", bot_id, cfg.mode)
                 backoff = 2.0
@@ -500,15 +731,34 @@ class LichessBotRunner:
                         ch_id = str(ch.get("id", ""))
                         if not ch_id:
                             continue
+                        challenger = ch.get("challenger") or {}
+                        if str(challenger.get("id") or "").lower() == bot_id.lower():
+                            # Ignore our own outbound challenge echoed on the event stream.
+                            continue
                         with self._stats_lock:
                             n_active = len(self._active_games.get(bot_id, set()))
                         accept, reason = evaluate_challenge(cfg, ch, active_games=n_active)
                         if accept:
                             log.info("[%s] Accepting challenge %s", bot_id, ch_id)
                             api.post(f"/api/challenge/{ch_id}/accept")
+                            if str(challenger.get("title") or "").upper() == "BOT":
+                                with self._stats_lock:
+                                    out_id = self._outbound_challenge_id.get(bot_id)
+                                    self._outbound_challenge_id[bot_id] = None
+                                if out_id:
+                                    api.post(f"/api/challenge/{out_id}/cancel")
                         else:
                             log.info("[%s] Declining challenge %s (%s)", bot_id, ch_id, reason)
                             api.post(f"/api/challenge/{ch_id}/decline", {"reason": reason or "generic"})
+                    elif etype in ("challengeDeclined", "challengeCanceled"):
+                        ch = event.get("challenge") or {}
+                        ch_id = str(ch.get("id", ""))
+                        with self._stats_lock:
+                            if ch_id and self._outbound_challenge_id.get(bot_id) == ch_id:
+                                self._outbound_challenge_id[bot_id] = None
+                                ev = self._outbound_declined.get(bot_id)
+                                if ev is not None:
+                                    ev.set()
                     elif etype == "gameStart":
                         g = event.get("game") or {}
                         game_id = str(g.get("gameId") or g.get("id") or "")
@@ -519,6 +769,9 @@ class LichessBotRunner:
                             if game_id in active:
                                 continue
                             active.add(game_id)
+                            if self._outbound_challenge_id.get(bot_id) == game_id:
+                                self._outbound_challenge_id[bot_id] = None
+                                self._active_bot_games.setdefault(bot_id, set()).add(game_id)
                         t = threading.Thread(
                             target=self._play_game,
                             args=(api, cfg, bot_id, game_id),
@@ -532,10 +785,11 @@ class LichessBotRunner:
 
     def run_forever(self) -> None:
         httpd = self._start_health_server()
-        threads = [
-            threading.Thread(target=self._run_account_loop, args=(cfg,), daemon=True)
-            for cfg in self.accounts
-        ]
+        threads: list[threading.Thread] = []
+        for idx, cfg in enumerate(self.accounts):
+            threads.append(threading.Thread(target=self._run_account_loop, args=(idx, cfg), daemon=True))
+            if cfg.auto_challenge_bots:
+                threads.append(threading.Thread(target=self._auto_challenge_loop, args=(idx, cfg), daemon=True))
         for t in threads:
             t.start()
         try:
@@ -570,6 +824,8 @@ def load_bot_config_file(path: str | Path) -> tuple[dict[str, Any], list[BotAcco
             item["allow_variants"] = tuple(item["allow_variants"])
         if "allow_speeds" in item:
             item["allow_speeds"] = tuple(item["allow_speeds"])
+        if "auto_challenge_tcs" in item:
+            item["auto_challenge_tcs"] = tuple((str(s), int(lim), int(inc)) for s, lim, inc in item["auto_challenge_tcs"])
         accounts.append(BotAccountConfig(**item))
     return engine_cfg, accounts
 
@@ -588,6 +844,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-elo", type=int, default=2800, help="Maximum conditioned Elo clamp")
     ap.add_argument("--max-games", type=int, default=4, help="Maximum concurrent Lichess games")
     ap.add_argument("--no-bots", action="store_true", help="Decline challenges from other BOT accounts")
+    ap.add_argument(
+        "--auto-challenge-bots",
+        action="store_true",
+        help="Politely challenge online BOT accounts whenever active bot games < --max-bot-games",
+    )
+    ap.add_argument("--max-bot-games", type=int, default=1, help="Max concurrent bot games for auto-challenging")
     ap.add_argument("--repo", default=DEFAULT_MODEL_REPO, help="HF model repo ID")
     ap.add_argument("--model", default=DEFAULT_SYS1_FILE, help="System-1 ONNX file or local path")
     ap.add_argument("--sys2", default="", help="Optional System-2 ONNX file or local path")
@@ -622,6 +884,8 @@ def main(argv: list[str] | None = None) -> int:
                 max_elo=args.max_elo,
                 max_concurrent_games=args.max_games,
                 accept_bots=not args.no_bots,
+                auto_challenge_bots=args.auto_challenge_bots,
+                max_bot_games=args.max_bot_games,
                 simulate_think_time=not args.no_think_sleep,
             )
         ]
