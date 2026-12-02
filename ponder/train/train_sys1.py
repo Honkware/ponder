@@ -576,32 +576,64 @@ def load_encoded_caches(cache_paths: Sequence[str | Path]) -> Dataset[dict[str, 
 
 
 def load_encoded_caches_contiguous(cache_paths: Sequence[str | Path]) -> dict[str, torch.Tensor]:
-    """Load shards in parallel and concatenate key-by-key (freeing per-shard tensors as we go)."""
+    """Load shards into single contiguous tensors at ~1.0x peak RAM via mmap header scan."""
     from concurrent.futures import ThreadPoolExecutor
 
     resolved = [Path(raw_path) for raw_path in cache_paths]
+    if not resolved:
+        raise ValueError("cache_paths must not be empty")
     t0 = time.monotonic()
 
-    def _load_raw(path: Path) -> dict[str, torch.Tensor]:
-        return torch.load(path, map_location="cpu", weights_only=True)
-
-    if len(resolved) <= 2:
-        raw_list = [_load_raw(p) for p in resolved]
+    if len(resolved) == 1:
+        merged = torch.load(resolved[0], map_location="cpu", weights_only=True)
     else:
-        max_workers = min(8, len(resolved))
-        with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            raw_list = list(pool.map(_load_raw, resolved))
+        # Pass 1: mmap-inspect tensor shapes/dtypes without paging shard payloads into RAM.
+        meta_specs: dict[str, tuple[tuple[int, ...], torch.dtype]] | None = None
+        shard_counts: list[int] = []
+        mmap_ok = True
+        for path in resolved:
+            try:
+                hdr = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
+            except (RuntimeError, OSError, ValueError):
+                mmap_ok = False
+                break
+            n_rows = int(hdr["board_feats"].shape[0])
+            shard_counts.append(n_rows)
+            if meta_specs is None:
+                meta_specs = {k: (tuple(v.shape[1:]), v.dtype) for k, v in hdr.items()}
+            del hdr
 
-    if len(raw_list) == 1:
-        merged = raw_list[0]
-    else:
-        keys = list(raw_list[0].keys())
-        merged = {}
-        for k in keys:
-            parts = [d.pop(k) for d in raw_list]
-            merged[k] = torch.cat(parts, dim=0)
-            del parts
-        raw_list.clear()
+        if mmap_ok and meta_specs is not None:
+            total_rows_alloc = sum(shard_counts)
+            merged = {
+                k: torch.empty((total_rows_alloc, *tail_shape), dtype=dtype)
+                for k, (tail_shape, dtype) in meta_specs.items()
+            }
+            offsets: list[tuple[Path, int, int]] = []
+            cursor = 0
+            for path, n_rows in zip(resolved, shard_counts, strict=True):
+                offsets.append((path, cursor, cursor + n_rows))
+                cursor += n_rows
+
+            def _copy_shard(item: tuple[Path, int, int]) -> None:
+                path, lo, hi = item
+                shard = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
+                for k, dst in merged.items():
+                    dst[lo:hi].copy_(shard[k])
+                del shard
+
+            max_workers = min(4, len(offsets))
+            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                list(pool.map(_copy_shard, offsets))
+        else:
+            raw_list = [torch.load(p, map_location="cpu", weights_only=True) for p in resolved]
+            keys = list(raw_list[0].keys())
+            merged = {}
+            for k in keys:
+                parts = [d.pop(k) for d in raw_list]
+                merged[k] = torch.cat(parts, dim=0)
+                del parts
+            raw_list.clear()
 
     total_rows = int(merged["board_feats"].shape[0])
     total_gib = sum(t.numel() * t.element_size() for t in merged.values()) / (1024**3)

@@ -563,3 +563,30 @@ def test_build_sys1_config_overrides(tmp_path: Path) -> None:
         2048,
         192,
     )
+
+
+def test_load_encoded_caches_contiguous_matches_torch_cat(tmp_path: Path) -> None:
+    from ponder.train.train_sys1 import load_encoded_caches_contiguous
+
+    rng = torch.Generator().manual_seed(17)
+    shards: list[dict[str, torch.Tensor]] = []
+    paths: list[Path] = []
+    for i, n in enumerate((3, 7, 5)):
+        d = {
+            "board_feats": torch.randn((n, 64, 18), generator=rng, dtype=torch.float16),
+            "temporal_feats": torch.randn((n, 24), generator=rng, dtype=torch.float16),
+            "target_move_idx": torch.randint(0, 100, (n,), generator=rng, dtype=torch.int16),
+            "has_teacher_policy": torch.randint(0, 2, (n,), generator=rng, dtype=torch.bool),
+        }
+        shards.append(d)
+        p = tmp_path / f"s_{i}.pt"
+        torch.save(d, p)
+        paths.append(p)
+
+    merged = load_encoded_caches_contiguous(paths)
+    for k in shards[0]:
+        expected = torch.cat([s[k] for s in shards], dim=0)
+        assert merged[k].shape == expected.shape
+        assert merged[k].dtype == expected.dtype
+        assert torch.equal(merged[k], expected)
+
