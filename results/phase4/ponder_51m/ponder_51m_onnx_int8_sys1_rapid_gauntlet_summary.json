@@ -1,0 +1,53 @@
+{
+  "base_model": "onnx_sys1",
+  "by_time_control": {
+    "rapid_10_0": {
+      "flag_losses": 2,
+      "n_games": 12,
+      "rated_elo_estimate": {
+        "ci_hi": 1772.6241964746955,
+        "ci_lo": 1177.1340456216824,
+        "elo": 1532.1491798628635,
+        "is_extreme": false,
+        "n_boot": 2000,
+        "n_games": 12,
+        "se": 140.32094374137807,
+        "total_score": 3.5,
+        "win_rate": 0.2916666666666667
+      },
+      "total_score": 3.5
+    }
+  },
+  "elapsed_s": 156.81,
+  "gpu": {
+    "cuda_available": false,
+    "device_name": null,
+    "platform": "Linux-6.18.57-x86_64-with-glibc2.39",
+    "python": "3.12.16",
+    "torch_version": "2.15.0+cpu",
+    "vram_total_mb": null
+  },
+  "keep_horizons": [
+    true,
+    true,
+    true,
+    false
+  ],
+  "label": "ponder_51m_onnx_int8_sys1_rapid",
+  "model_elo": 1800,
+  "n_games": 12,
+  "nodes_per_move": 30000,
+  "overall_rated_elo_estimate": {
+    "ci_hi": 1772.6241964746955,
+    "ci_lo": 1177.1340456216824,
+    "elo": 1532.1491798628635,
+    "is_extreme": false,
+    "n_boot": 2000,
+    "n_games": 12,
+    "se": 140.32094374137807,
+    "total_score": 3.5,
+    "win_rate": 0.2916666666666667
+  },
+  "peak_vram_mb": null,
+  "use_hpd": false
+}

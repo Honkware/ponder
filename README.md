@@ -8,18 +8,18 @@ Everything in this repository is built clean-room and evaluated strictly out-of-
 
 ## Headline Results (`> 2026-08` Strictly Post-Cutoff)
 
-All baseline figures below match the archived Phase 1 post-cutoff leaderboards (`results/phase1/README.md`, `results/phase1_elite/leaderboard_elite_2600.md`, `results/phase1_gauntlet/`). ONNX disk sizes are reported in MiB (`bytes / 1024^2`).
+All baseline figures below match the archived Phase 1 post-cutoff leaderboards (`results/phase1/README.md`, `results/phase1_elite/leaderboard_elite_2600.md`, `results/phase1_gauntlet/`). ONNX disk sizes are reported in MiB (`bytes / 1024^2`); `n/a` marks metrics not shipped or not run for a given baseline (e.g. GPU-only baselines have no CPU ONNX latency).
 
 | model | bundle | `cal4k` Top-1 / NLL | `elite2600` Top-1 / NLL | `eval35k` Top-1 / NLL | `mHPD-80` | `Class L1` | rapid 10+0 SF19 Elo (flags) | CPU p50 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `Allie 2.1` (9.2B MoE) | 18,400 MiB | 57.26% / 1.3025 | 63.43% / 1.0412 | - | 0.84 pp | 2.79 pp | 1173 (5/12) | - |
-| `Temporal-79M` | 316 MiB | 57.54% / 1.3203 | 62.18% / 1.1091 | 56.57% / 1.3280 | 1.03 pp | 3.10 pp | 1642 (0/12) | - |
-| `Temporal-23M` | 92 MiB | 56.85% / 1.3253 | 62.96% / 1.1270 | 56.24% / 1.3370 | 1.03 pp | 2.90 pp | 1474 (0/12) | - |
-| `Maia-3-79M` (raw) | 316 MiB | 55.59% / 1.3632 | 59.51% / 1.2434 | 55.35% / 1.3726 | 0.34 pp | 2.80 pp | 1642 (0/12) | - |
-| `Ponder-24M` (`INT8` ONNX) | 23.88 MiB | 56.92% / 1.3410 | 61.63% / 1.1532 (FP32) | 55.85% / 1.3551 (FP32) | 0.18 pp | 3.01 pp | 1413 (1/12) | 29.9 ms |
-| **`Ponder-24M + Sys2 v1 + HPD`** | **25.57 MiB** (w/ SF19) | 56.72% / 1.3378 | 62.02% / 1.1450 | - | **0.11 pp** | **1.05 pp** | **1749 (0/12)** | 29.9 ms |
-| `Ponder-51M` (`INT8` Desktop) | 49.41 MiB | 57.28% / 1.3282 | 62.57% / 1.1322 (BF16) | 56.35% / 1.3425 (BF16) | 0.23 pp | 3.04 pp (BF16) | - | 21.0 ms |
-| `Ponder-51M` (`MatMulNBits` W4) | **29.77 MiB** (w/ Sys2 + SF19) | 56.72% / 1.3338 | - | - | 0.50 pp | - | 1474 (0/12) | **20.5 ms** |
+| `Allie 2.1` (9.2B MoE) | 18,400 MiB | 57.26% / 1.3025 | 63.43% / 1.0412 | n/a | 0.84 pp | 2.79 pp | 1173 (5/12) | n/a |
+| `Temporal-79M` | 316 MiB | 57.54% / 1.3203 | 62.18% / 1.1091 | 56.57% / 1.3280 | 1.03 pp | 3.10 pp | 1642 (0/12) | n/a |
+| `Temporal-23M` | 92 MiB | 56.85% / 1.3253 | 62.96% / 1.1270 | 56.24% / 1.3370 | 1.03 pp | 2.90 pp | 1474 (0/12) | n/a |
+| `Maia-3-79M` (raw) | 316 MiB | 55.59% / 1.3632 | 59.51% / 1.2434 | 55.35% / 1.3726 | 0.34 pp | 2.80 pp | 1642 (0/12) | n/a |
+| `Ponder-24M` (`INT8` ONNX) | 23.88 MiB | 56.92% / 1.3410 | 61.63% / 1.1531 | 55.85% / 1.3551 (FP32) | 0.18 pp | 3.01 pp | 1413 (1/12) | 29.9 ms |
+| **`Ponder-24M + Sys2 v1 + HPD`** | **25.57 MiB** (w/ SF19) | 56.72% / 1.3378 | 62.02% / 1.1450 | n/a | **0.11 pp** | **1.05 pp** | **1749 (0/12)** | 29.9 ms |
+| `Ponder-51M` (`INT8` Desktop) | 49.41 MiB | 57.28% / 1.3282 | 62.57% / 1.1319 | 56.35% / 1.3425 (BF16) | 0.23 pp | 3.04 pp (BF16) | 1532 (2/12) | 21.0 ms |
+| `Ponder-51M` (`MatMulNBits` W4) | **29.77 MiB** (w/ Sys2 + SF19) | 56.72% / 1.3338 | 61.63% / 1.1400 | n/a | 0.50 pp | n/a | 1474 (0/12) | **20.5 ms** |
 | **`Ponder-51M + Sys2 l128_3l`** | 53.30 MiB (desktop INT8) | 57.10% / 1.3252 | **63.04% / 1.1206** | 56.30% / 1.3406 | 0.20 pp | 1.64 pp | 1588 (0/12) | 21.0 ms |
 
 Summary of the two tiers:
