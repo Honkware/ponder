@@ -80,12 +80,14 @@ class BotAccountConfig:
     auto_challenge_bots: bool = False
     max_bot_games: int = 1
     auto_challenge_rated: bool = True
-    auto_challenge_interval_s: float = 45.0
+    auto_challenge_interval_s: float = 60.0
     auto_challenge_timeout_s: float = 25.0
     auto_challenge_cooldown_s: float = 1800.0
     auto_challenge_elo_window: int = 350
     auto_challenge_tcs: tuple[tuple[str, int, int], ...] = (
+        ("blitz", 180, 0),
         ("blitz", 180, 2),
+        ("blitz", 300, 0),
         ("blitz", 300, 3),
         ("rapid", 600, 0),
     )
@@ -173,7 +175,7 @@ def select_bot_opponent(
     if not pool:
         return None
     pool.sort(key=lambda item: (item[0], item[1].lower()))
-    top = pool[:10]
+    top = pool[:30]
     gen = rng if rng is not None else np.random.default_rng()
     _, chosen_name, chosen_rating = top[int(gen.integers(0, len(top)))]
     return chosen_name, chosen_rating
@@ -610,7 +612,7 @@ class LichessBotRunner:
                 own_games = int(perf.get("games", 0))
                 target_elo = int(perf["rating"]) if own_games >= 5 and perf.get("rating") else 2350
 
-                online = api.get_online_bots(nb=60)
+                online = api.get_online_bots(nb=200)
                 pick = select_bot_opponent(
                     online,
                     self_id=bot_id,
@@ -661,7 +663,7 @@ class LichessBotRunner:
                     continue
                 if code >= 400:
                     log.info("[%s] Outbound challenge to %s failed (HTTP %d): %s", bot_id, opp_name, code, body[:160])
-                    self.stop_event.wait(12.0)
+                    self.stop_event.wait(10.0)
                     continue
 
                 ch_id = ""
@@ -694,7 +696,9 @@ class LichessBotRunner:
                 if not accepted and pending_id:
                     log.info("[%s] Canceling unanswered outbound challenge %s to %s", bot_id, pending_id, opp_name)
                     api.post(f"/api/challenge/{pending_id}/cancel")
-                    self.stop_event.wait(10.0)
+                    self.stop_event.wait(8.0)
+                elif not accepted:
+                    self.stop_event.wait(4.0)
             except Exception as exc:
                 log.warning("[%s] Auto-challenge error (%s); retrying in 30s", bot_id, exc)
                 self.stop_event.wait(30.0)
