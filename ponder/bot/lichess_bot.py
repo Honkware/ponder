@@ -76,6 +76,7 @@ class BotAccountConfig:
     resign_consecutive_plies: int = 2
     resign_min_ply: int = 24
     allow_elo_chat_override: bool = True
+    bot_max_strength: bool = True
     greeting: str = ""
 
     def __post_init__(self) -> None:
@@ -93,6 +94,7 @@ def resolve_game_elos(
     bot_elo: int | None,
     is_rated: bool,
     chat_override_elo: int | None = None,
+    opponent_is_bot: bool = False,
 ) -> tuple[int, int]:
     """Resolve (self_elo, opp_elo) conditioned into Ponder for a Lichess game."""
     opp = int(challenger_elo) if challenger_elo is not None else cfg.target_elo
@@ -101,6 +103,9 @@ def resolve_game_elos(
     if chat_override_elo is not None and cfg.allow_elo_chat_override and cfg.mode != "fixed":
         self_elo = max(cfg.min_elo, min(cfg.max_elo, int(chat_override_elo)))
         return self_elo, opp
+
+    if opponent_is_bot and cfg.bot_max_strength:
+        return cfg.max_elo, max(opp, cfg.max_elo)
 
     if cfg.mode == "fixed":
         return max(cfg.min_elo, min(cfg.max_elo, cfg.target_elo)), opp
@@ -298,6 +303,7 @@ class LichessBotRunner:
     def _play_game(self, api: LichessApiClient, cfg: BotAccountConfig, bot_id: str, game_id: str) -> None:
         log.info("[%s] Starting game stream %s", bot_id, game_id)
         bot_is_white: bool | None = None
+        opponent_is_bot = False
         is_rated = False
         challenger_elo: int | None = None
         bot_elo: int | None = None
@@ -334,9 +340,11 @@ class LichessBotRunner:
                     if bot_is_white:
                         bot_elo = white.get("rating")
                         challenger_elo = black.get("rating")
+                        opponent_is_bot = str(black.get("title") or "").upper() == "BOT"
                     else:
                         bot_elo = black.get("rating")
                         challenger_elo = white.get("rating")
+                        opponent_is_bot = str(white.get("title") or "").upper() == "BOT"
                     clock = event.get("clock") or {}
                     tc_base = max(10, int(round(int(clock.get("initial", 600000)) / 1000.0)))
                     tc_inc = max(0, int(round(int(clock.get("increment", 0)) / 1000.0)))
@@ -351,10 +359,12 @@ class LichessBotRunner:
                             bot_elo=bot_elo,
                             is_rated=is_rated,
                             chat_override_elo=chat_override_elo,
+                            opponent_is_bot=opponent_is_bot,
                         )
+                        show_override = cfg.mode != "fixed" and cfg.allow_elo_chat_override and not (opponent_is_bot and cfg.bot_max_strength)
                         msg = cfg.greeting or (
                             f"Playing as Ponder ({self.engine.name}) conditioned at ~{self_elo} Elo. "
-                            f"{'Send !elo <rating> before move 2 to override.' if cfg.mode != 'fixed' and cfg.allow_elo_chat_override else ''}"
+                            f"{'Send !elo <rating> before move 2 to override.' if show_override else ''}"
                         ).strip()
                         if msg:
                             api.post(f"/api/bot/game/{game_id}/chat", {"room": "player", "text": msg})
@@ -390,6 +400,7 @@ class LichessBotRunner:
                     bot_elo=bot_elo,
                     is_rated=is_rated,
                     chat_override_elo=chat_override_elo,
+                    opponent_is_bot=opponent_is_bot,
                 )
                 self_clk = w_s if bot_is_white else b_s
                 opp_clk = b_s if bot_is_white else w_s
@@ -407,10 +418,11 @@ class LichessBotRunner:
                     opp_clock_before=opp_clk,
                 )
 
+                max_bot_mode = opponent_is_bot and cfg.bot_max_strength
                 t0 = time.monotonic()
                 decision = self.engine.select_move(
                     pos,
-                    temperature=cfg.temperature,
+                    temperature=0.0 if max_bot_mode else cfg.temperature,
                     top_p=cfg.top_p,
                     rng=self._rng,
                 )
@@ -431,7 +443,7 @@ class LichessBotRunner:
                     api.post(f"/api/bot/game/{game_id}/resign")
                     break
 
-                if cfg.simulate_think_time and len(moves) >= 2:
+                if cfg.simulate_think_time and not max_bot_mode and len(moves) >= 2:
                     sleep_s = safe_sleep_seconds(
                         decision.think_s,
                         remaining_s=self_clk,
