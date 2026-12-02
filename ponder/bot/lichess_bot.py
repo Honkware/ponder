@@ -403,49 +403,99 @@ class LichessBotRunner:
         greeted = False
         last_acted_ply = -1
 
-        try:
-            for event in api.stream_ndjson(f"/api/bot/game/stream/{game_id}", self.stop_event):
-                etype = event.get("type")
-                if etype == "chatLine":
-                    if event.get("username", "").lower() != bot_id.lower() and tracker is not None:
-                        override = parse_elo_command(
-                            str(event.get("text", "")),
-                            min_elo=cfg.min_elo,
-                            max_elo=cfg.max_elo,
-                        )
-                        if override is not None and len(tracker.clocks_prefix) < 4 and cfg.allow_elo_chat_override:
-                            chat_override_elo = override
-                            api.post(
-                                f"/api/bot/game/{game_id}/chat",
-                                {"room": "player", "text": f"Target Elo set to {override} for this game."},
-                            )
-                    continue
+        game_over = False
+        stream_backoff = 2.0
+        reconnects = 0
 
-                if etype == "gameFull":
-                    white = event.get("white") or {}
-                    black = event.get("black") or {}
-                    bot_is_white = str(white.get("id", "")).lower() == bot_id.lower()
-                    is_rated = bool(event.get("rated", False))
-                    if bot_is_white:
-                        bot_elo = white.get("rating")
-                        challenger_elo = black.get("rating")
-                        opponent_is_bot = str(black.get("title") or "").upper() == "BOT"
-                    else:
-                        bot_elo = black.get("rating")
-                        challenger_elo = white.get("rating")
-                        opponent_is_bot = str(white.get("title") or "").upper() == "BOT"
-                    if opponent_is_bot:
-                        with self._stats_lock:
-                            self._active_bot_games.setdefault(bot_id, set()).add(game_id)
-                    clock = event.get("clock") or {}
-                    tc_base = max(10, int(round(int(clock.get("initial", 600000)) / 1000.0)))
-                    tc_inc = max(0, int(round(int(clock.get("increment", 0)) / 1000.0)))
-                    initial_fen = str(event.get("initialFen", "startpos"))
-                    tracker = GameClockTracker(tc_base=tc_base, tc_inc=tc_inc)
-                    state = event.get("state") or {}
-                    if not greeted:
-                        greeted = True
-                        self_elo, _ = resolve_game_elos(
+        try:
+            while not self.stop_event.is_set() and not game_over:
+                try:
+                    for event in api.stream_ndjson(f"/api/bot/game/stream/{game_id}", self.stop_event):
+                        stream_backoff = 2.0
+                        etype = event.get("type")
+                        if etype == "chatLine":
+                            if event.get("username", "").lower() != bot_id.lower() and tracker is not None:
+                                override = parse_elo_command(
+                                    str(event.get("text", "")),
+                                    min_elo=cfg.min_elo,
+                                    max_elo=cfg.max_elo,
+                                )
+                                if override is not None and len(tracker.clocks_prefix) < 4 and cfg.allow_elo_chat_override:
+                                    chat_override_elo = override
+                                    api.post(
+                                        f"/api/bot/game/{game_id}/chat",
+                                        {"room": "player", "text": f"Target Elo set to {override} for this game."},
+                                    )
+                            continue
+
+                        if etype == "gameFull":
+                            white = event.get("white") or {}
+                            black = event.get("black") or {}
+                            bot_is_white = str(white.get("id", "")).lower() == bot_id.lower()
+                            is_rated = bool(event.get("rated", False))
+                            if bot_is_white:
+                                bot_elo = white.get("rating")
+                                challenger_elo = black.get("rating")
+                                opponent_is_bot = str(black.get("title") or "").upper() == "BOT"
+                            else:
+                                bot_elo = black.get("rating")
+                                challenger_elo = white.get("rating")
+                                opponent_is_bot = str(white.get("title") or "").upper() == "BOT"
+                            if opponent_is_bot:
+                                with self._stats_lock:
+                                    self._active_bot_games.setdefault(bot_id, set()).add(game_id)
+                            clock = event.get("clock") or {}
+                            tc_base = max(10, int(round(int(clock.get("initial", 600000)) / 1000.0)))
+                            tc_inc = max(0, int(round(int(clock.get("increment", 0)) / 1000.0)))
+                            initial_fen = str(event.get("initialFen", "startpos"))
+                            if tracker is None:
+                                tracker = GameClockTracker(tc_base=tc_base, tc_inc=tc_inc)
+                            state = event.get("state") or {}
+                            if not greeted:
+                                greeted = True
+                                self_elo, _ = resolve_game_elos(
+                                    cfg,
+                                    challenger_elo=challenger_elo,
+                                    bot_elo=bot_elo,
+                                    is_rated=is_rated,
+                                    chat_override_elo=chat_override_elo,
+                                    opponent_is_bot=opponent_is_bot,
+                                )
+                                show_override = cfg.mode != "fixed" and cfg.allow_elo_chat_override and not (opponent_is_bot and cfg.bot_max_strength)
+                                msg = cfg.greeting or (
+                                    f"Playing as Ponder ({self.engine.name}) conditioned at ~{self_elo} Elo. "
+                                    f"{'Send !elo <rating> before move 2 to override.' if show_override else ''}"
+                                ).strip()
+                                if msg:
+                                    api.post(f"/api/bot/game/{game_id}/chat", {"room": "player", "text": msg})
+                        elif etype == "gameState":
+                            state = event
+                        else:
+                            continue
+
+                        status = str(state.get("status", "started"))
+                        if status not in ("created", "started"):
+                            log.info("[%s] Game %s ended (%s)", bot_id, game_id, status)
+                            game_over = True
+                            break
+
+                        if bot_is_white is None or tracker is None:
+                            continue
+
+                        moves_str = str(state.get("moves", "")).strip()
+                        moves = moves_str.split() if moves_str else []
+                        w_s, b_s = tracker.update(moves, state.get("wtime"), state.get("btime"))
+
+                        board = chess.Board() if initial_fen == "startpos" else chess.Board(initial_fen)
+                        for mv in moves:
+                            board.push_uci(mv)
+
+                        my_turn = (board.turn == chess.WHITE) == bot_is_white
+                        if not my_turn or board.is_game_over() or len(moves) == last_acted_ply:
+                            continue
+                        last_acted_ply = len(moves)
+
+                        self_elo, opp_elo = resolve_game_elos(
                             cfg,
                             challenger_elo=challenger_elo,
                             bot_elo=bot_elo,
@@ -453,109 +503,88 @@ class LichessBotRunner:
                             chat_override_elo=chat_override_elo,
                             opponent_is_bot=opponent_is_bot,
                         )
-                        show_override = cfg.mode != "fixed" and cfg.allow_elo_chat_override and not (opponent_is_bot and cfg.bot_max_strength)
-                        msg = cfg.greeting or (
-                            f"Playing as Ponder ({self.engine.name}) conditioned at ~{self_elo} Elo. "
-                            f"{'Send !elo <rating> before move 2 to override.' if show_override else ''}"
-                        ).strip()
-                        if msg:
-                            api.post(f"/api/bot/game/{game_id}/chat", {"room": "player", "text": msg})
-                elif etype == "gameState":
-                    state = event
-                else:
-                    continue
+                        self_clk = w_s if bot_is_white else b_s
+                        opp_clk = b_s if bot_is_white else w_s
 
-                status = str(state.get("status", "started"))
-                if status not in ("created", "started"):
-                    log.info("[%s] Game %s ended (%s)", bot_id, game_id, status)
-                    break
+                        pos = EvalPosition.from_fen(
+                            board.fen(),
+                            moves_prefix=tuple(moves) if initial_fen == "startpos" else (),
+                            clocks_prefix=tuple(tracker.clocks_prefix) if initial_fen == "startpos" else (),
+                            think_prefix=tuple(tracker.think_prefix) if initial_fen == "startpos" else (),
+                            self_elo=self_elo,
+                            opp_elo=opp_elo,
+                            tc_base=tracker.tc_base,
+                            tc_inc=tracker.tc_inc,
+                            self_clock_before=self_clk,
+                            opp_clock_before=opp_clk,
+                        )
 
-                if bot_is_white is None or tracker is None:
-                    continue
+                        max_bot_mode = opponent_is_bot and cfg.bot_max_strength
+                        t0 = time.monotonic()
+                        decision = self.engine.select_move(
+                            pos,
+                            temperature=0.0 if max_bot_mode else cfg.temperature,
+                            top_p=cfg.top_p,
+                            rng=self._rng,
+                        )
 
-                moves_str = str(state.get("moves", "")).strip()
-                moves = moves_str.split() if moves_str else []
-                w_s, b_s = tracker.update(moves, state.get("wtime"), state.get("btime"))
+                        if cfg.allow_resign and len(moves) >= cfg.resign_min_ply and decision.resign_prob >= cfg.resign_threshold:
+                            consec_resign += 1
+                        else:
+                            consec_resign = 0
 
-                board = chess.Board() if initial_fen == "startpos" else chess.Board(initial_fen)
-                for mv in moves:
-                    board.push_uci(mv)
-
-                my_turn = (board.turn == chess.WHITE) == bot_is_white
-                if not my_turn or board.is_game_over() or len(moves) == last_acted_ply:
-                    continue
-                last_acted_ply = len(moves)
-
-                self_elo, opp_elo = resolve_game_elos(
-                    cfg,
-                    challenger_elo=challenger_elo,
-                    bot_elo=bot_elo,
-                    is_rated=is_rated,
-                    chat_override_elo=chat_override_elo,
-                    opponent_is_bot=opponent_is_bot,
-                )
-                self_clk = w_s if bot_is_white else b_s
-                opp_clk = b_s if bot_is_white else w_s
-
-                pos = EvalPosition.from_fen(
-                    board.fen(),
-                    moves_prefix=tuple(moves) if initial_fen == "startpos" else (),
-                    clocks_prefix=tuple(tracker.clocks_prefix) if initial_fen == "startpos" else (),
-                    think_prefix=tuple(tracker.think_prefix) if initial_fen == "startpos" else (),
-                    self_elo=self_elo,
-                    opp_elo=opp_elo,
-                    tc_base=tracker.tc_base,
-                    tc_inc=tracker.tc_inc,
-                    self_clock_before=self_clk,
-                    opp_clock_before=opp_clk,
-                )
-
-                max_bot_mode = opponent_is_bot and cfg.bot_max_strength
-                t0 = time.monotonic()
-                decision = self.engine.select_move(
-                    pos,
-                    temperature=0.0 if max_bot_mode else cfg.temperature,
-                    top_p=cfg.top_p,
-                    rng=self._rng,
-                )
-
-                if cfg.allow_resign and len(moves) >= cfg.resign_min_ply and decision.resign_prob >= cfg.resign_threshold:
-                    consec_resign += 1
-                else:
-                    consec_resign = 0
-
-                if cfg.allow_resign and consec_resign >= cfg.resign_consecutive_plies:
-                    log.info(
-                        "[%s] Resigning %s at ply %d (resign_prob=%.2f)",
-                        bot_id,
-                        game_id,
-                        len(moves),
-                        decision.resign_prob,
-                    )
-                    api.post(f"/api/bot/game/{game_id}/resign")
-                    break
-
-                if cfg.simulate_think_time and not max_bot_mode and len(moves) >= 2:
-                    sleep_s = safe_sleep_seconds(
-                        decision.think_s,
-                        remaining_s=self_clk,
-                        inc_s=float(tracker.tc_inc),
-                        move_overhead_s=cfg.move_overhead_s,
-                        max_sleep_s=cfg.max_sleep_s,
-                    )
-                    rem = sleep_s - (time.monotonic() - t0)
-                    if rem > 0.0:
-                        self.stop_event.wait(rem)
-                        if self.stop_event.is_set():
+                        if cfg.allow_resign and consec_resign >= cfg.resign_consecutive_plies:
+                            log.info(
+                                "[%s] Resigning %s at ply %d (resign_prob=%.2f)",
+                                bot_id,
+                                game_id,
+                                len(moves),
+                                decision.resign_prob,
+                            )
+                            api.post(f"/api/bot/game/{game_id}/resign")
+                            game_over = True
                             break
 
-                code, resp_text = api.post(f"/api/bot/game/{game_id}/move/{decision.move_uci}")
-                if code >= 400:
-                    log.warning("[%s] Move %s rejected on %s (HTTP %d): %s", bot_id, decision.move_uci, game_id, code, resp_text)
-                else:
-                    with self._stats_lock:
-                        self._moves_played += 1
-        except (OSError, urllib.error.URLError, ValueError, RuntimeError) as exc:
+                        if cfg.simulate_think_time and not max_bot_mode and len(moves) >= 2:
+                            sleep_s = safe_sleep_seconds(
+                                decision.think_s,
+                                remaining_s=self_clk,
+                                inc_s=float(tracker.tc_inc),
+                                move_overhead_s=cfg.move_overhead_s,
+                                max_sleep_s=cfg.max_sleep_s,
+                            )
+                            rem = sleep_s - (time.monotonic() - t0)
+                            if rem > 0.0:
+                                self.stop_event.wait(rem)
+                                if self.stop_event.is_set():
+                                    game_over = True
+                                    break
+
+                        code, resp_text = api.post(f"/api/bot/game/{game_id}/move/{decision.move_uci}")
+                        if code >= 400:
+                            log.warning("[%s] Move %s rejected on %s (HTTP %d): %s", bot_id, decision.move_uci, game_id, code, resp_text)
+                        else:
+                            with self._stats_lock:
+                                self._moves_played += 1
+                except (OSError, urllib.error.URLError) as exc:
+                    if self.stop_event.is_set():
+                        break
+                    reconnects += 1
+                    if reconnects > 6:
+                        log.warning("[%s] Game stream %s lost after retries (%s)", bot_id, game_id, exc)
+                        break
+                    log.warning("[%s] Game stream %s dropped (%s); reconnecting in %.1fs", bot_id, game_id, exc, stream_backoff)
+                    self.stop_event.wait(stream_backoff)
+                    stream_backoff = min(20.0, stream_backoff * 2.0)
+                    continue
+                if not game_over and not self.stop_event.is_set():
+                    reconnects += 1
+                    if reconnects > 6:
+                        break
+                    log.info("[%s] Game stream %s closed while active; reconnecting in %.1fs", bot_id, game_id, stream_backoff)
+                    self.stop_event.wait(stream_backoff)
+                    stream_backoff = min(20.0, stream_backoff * 2.0)
+        except (ValueError, RuntimeError) as exc:
             log.exception("[%s] Error in game %s: %s", bot_id, game_id, exc)
         finally:
             with self._stats_lock:
