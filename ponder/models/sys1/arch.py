@@ -20,6 +20,7 @@ from ponder.models.sys1.encoding import (
     THINK_BINS,
     VOCAB_SIZE,
 )
+from ponder.train.fp8 import can_use_fp8_linear, fp8_linear
 
 ArmName = Literal["fixed_gab", "history_gab", "looped_gab"]
 NUM_TEMPORAL_TOKENS = 4
@@ -132,9 +133,20 @@ class RMSNorm(nn.Module):
         self.weight = nn.Parameter(torch.ones(dim))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if hasattr(F, "rms_norm") and not torch.onnx.is_in_onnx_export():
+            if x.is_cuda:
+                with torch.amp.autocast("cuda", enabled=False):
+                    return F.rms_norm(x, (x.shape[-1],), self.weight.to(x.dtype), self.eps)
+            return F.rms_norm(x, (x.shape[-1],), self.weight.to(x.dtype), self.eps)
         x_f = x.float()
         inv_rms = torch.rsqrt(x_f.pow(2).mean(dim=-1, keepdim=True) + self.eps)
-        return (x_f * inv_rms).to(x.dtype) * self.weight
+        return (x_f * inv_rms).to(x.dtype) * self.weight.to(x.dtype)
+
+
+def _linear_op(x: torch.Tensor, weight: torch.Tensor, use_fp8: bool) -> torch.Tensor:
+    if use_fp8 and can_use_fp8_linear(x, weight):
+        return fp8_linear(x, weight)
+    return F.linear(x, weight.to(x.dtype))
 
 
 class SwiGLUFFN(nn.Module):
@@ -144,8 +156,29 @@ class SwiGLUFFN(nn.Module):
         self.w_up = nn.Linear(d_model, d_ff, bias=False)
         self.w_down = nn.Linear(d_ff, d_model, bias=False)
         self.drop = nn.Dropout(dropout)
+        self.use_fp8_linear = False
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def fused_gate_up_weight(self, dtype: torch.dtype) -> torch.Tensor:
+        if self.use_fp8_linear:
+            return torch.cat((self.w_gate.weight, self.w_up.weight), dim=0)
+        return torch.cat((self.w_gate.weight.to(dtype), self.w_up.weight.to(dtype)), dim=0)
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        *,
+        precomputed_gate_up_w: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        if not torch.onnx.is_in_onnx_export():
+            w_gu = (
+                precomputed_gate_up_w
+                if precomputed_gate_up_w is not None
+                else self.fused_gate_up_weight(x.dtype)
+            )
+            gu = _linear_op(x, w_gu, self.use_fp8_linear)
+            gate, up = gu.chunk(2, dim=-1)
+            hidden = F.silu(gate) * up
+            return _linear_op(self.drop(hidden), self.w_down.weight, self.use_fp8_linear)
         hidden = F.silu(self.w_gate(x)) * self.w_up(x)
         return self.w_down(self.drop(hidden))
 
@@ -177,9 +210,52 @@ class BoardSelfAttention(nn.Module):
 
         self.attn_drop = nn.Dropout(dropout)
         self.out_drop = nn.Dropout(dropout)
+        self.use_fp8_linear = False
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def fused_qkv_weight(self, dtype: torch.dtype) -> torch.Tensor:
+        if self.use_fp8_linear:
+            return torch.cat((self.q_proj.weight, self.k_proj.weight, self.v_proj.weight), dim=0)
+        return torch.cat(
+            (
+                self.q_proj.weight.to(dtype),
+                self.k_proj.weight.to(dtype),
+                self.v_proj.weight.to(dtype),
+            ),
+            dim=0,
+        )
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        *,
+        precomputed_qkv_w: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         bsz, seq, dim = x.shape
+
+        if not torch.onnx.is_in_onnx_export():
+            w_qkv = (
+                precomputed_qkv_w
+                if precomputed_qkv_w is not None
+                else self.fused_qkv_weight(x.dtype)
+            )
+            qkv = _linear_op(x, w_qkv, self.use_fp8_linear)
+            q, k, v = qkv.chunk(3, dim=-1)
+            # Apply QK RMSNorm on contiguous [B, S, H, D_h] before transpose to avoid hidden copies.
+            q = self.q_norm(q.view(bsz, seq, self.n_heads, self.d_head)).transpose(1, 2)
+            k = self.k_norm(k.view(bsz, seq, self.n_heads, self.d_head)).transpose(1, 2)
+            v = v.view(bsz, seq, self.n_heads, self.d_head).transpose(1, 2)
+
+            drop_p = self.attn_drop.p if self.training else 0.0
+            ctx = F.scaled_dot_product_attention(
+                q,
+                k,
+                v,
+                attn_mask=self.attn_bias.to(q.dtype),
+                dropout_p=drop_p,
+            )
+            ctx = ctx.transpose(1, 2).contiguous().view(bsz, seq, dim)
+            return self.out_drop(_linear_op(ctx, self.o_proj.weight, self.use_fp8_linear))
+
         q = self.q_proj(x).view(bsz, seq, self.n_heads, self.d_head).transpose(1, 2)
         k = self.k_proj(x).view(bsz, seq, self.n_heads, self.d_head).transpose(1, 2)
         v = self.v_proj(x).view(bsz, seq, self.n_heads, self.d_head).transpose(1, 2)
@@ -214,7 +290,7 @@ class HistoryEncoder(nn.Module):
 
     def forward(self, history_feats: torch.Tensor) -> torch.Tensor:
         h = self.fc2(self.drop(F.silu(self.fc1(history_feats))))
-        return self.norm(h + self.pos_emb)
+        return self.norm(h + self.pos_emb.to(h.dtype))
 
 
 class HistoryCrossAttention(nn.Module):
@@ -241,31 +317,84 @@ class HistoryCrossAttention(nn.Module):
         self.k_norm = RMSNorm(self.d_head)
         self.attn_drop = nn.Dropout(dropout)
         self.out_drop = nn.Dropout(dropout)
+        self.use_fp8_linear = False
+
+    @staticmethod
+    def build_safe_mask(
+        history_mask: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        mask = history_mask.to(torch.bool)
+        has_hist = mask.any(dim=-1)  # [B]
+        hist_len = history_mask.shape[1]
+        # Keep slot 0 unmasked for empty rows so softmax stays finite, then gate output by 0.
+        slot0 = (torch.arange(hist_len, device=history_mask.device) == 0).unsqueeze(0)
+        safe_mask = mask | ((~has_hist.unsqueeze(-1)) & slot0)
+        return safe_mask, has_hist
+
+    def precompute_kv(
+        self,
+        hist_tokens: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        bsz, hist_len, _ = hist_tokens.shape
+        kv_in = self.kv_in_norm(hist_tokens)
+        if not torch.onnx.is_in_onnx_export():
+            if self.use_fp8_linear:
+                w_kv = torch.cat((self.k_proj.weight, self.v_proj.weight), dim=0)
+            else:
+                w_kv = torch.cat(
+                    (self.k_proj.weight.to(kv_in.dtype), self.v_proj.weight.to(kv_in.dtype)),
+                    dim=0,
+                )
+            kv = _linear_op(kv_in, w_kv, self.use_fp8_linear)
+            k, v = kv.chunk(2, dim=-1)
+            k = self.k_norm(k.view(bsz, hist_len, self.n_heads, self.d_head)).transpose(1, 2)
+            v = v.view(bsz, hist_len, self.n_heads, self.d_head).transpose(1, 2)
+            return k, v
+        k = self.k_proj(kv_in).view(bsz, hist_len, self.n_heads, self.d_head).transpose(1, 2)
+        v = self.v_proj(kv_in).view(bsz, hist_len, self.n_heads, self.d_head).transpose(1, 2)
+        k = self.k_norm(k)
+        return k, v
 
     def forward(
         self,
         x: torch.Tensor,
         hist_tokens: torch.Tensor,
         history_mask: torch.Tensor,
+        *,
+        precomputed_kv: tuple[torch.Tensor, torch.Tensor] | None = None,
+        precomputed_mask: tuple[torch.Tensor, torch.Tensor] | None = None,
     ) -> torch.Tensor:
         bsz, seq, dim = x.shape
-        hist_len = hist_tokens.shape[1]
 
-        mask = history_mask.to(torch.bool)
-        has_hist = mask.any(dim=-1)  # [B]
-        # Keep slot 0 unmasked for empty rows so softmax stays finite, then gate output by 0.
-        slot0 = (torch.arange(hist_len, device=x.device) == 0).unsqueeze(0)
-        safe_mask = mask | ((~has_hist.unsqueeze(-1)) & slot0)
+        if precomputed_mask is not None:
+            safe_mask, has_hist = precomputed_mask
+        else:
+            safe_mask, has_hist = self.build_safe_mask(history_mask)
 
         q_in = self.q_in_norm(x)
-        kv_in = self.kv_in_norm(hist_tokens)
+
+        if precomputed_kv is not None:
+            k, v = precomputed_kv
+        else:
+            k, v = self.precompute_kv(hist_tokens)
+
+        if not torch.onnx.is_in_onnx_export():
+            q = _linear_op(q_in, self.q_proj.weight, self.use_fp8_linear)
+            q = self.q_norm(q.view(bsz, seq, self.n_heads, self.d_head)).transpose(1, 2)
+            drop_p = self.attn_drop.p if self.training else 0.0
+            ctx = F.scaled_dot_product_attention(
+                q,
+                k,
+                v,
+                attn_mask=safe_mask[:, None, None, :],
+                dropout_p=drop_p,
+            )
+            ctx = ctx.transpose(1, 2).contiguous().view(bsz, seq, dim)
+            out = self.out_drop(_linear_op(ctx, self.o_proj.weight, self.use_fp8_linear))
+            return out * has_hist.to(out.dtype).view(bsz, 1, 1)
 
         q = self.q_proj(q_in).view(bsz, seq, self.n_heads, self.d_head).transpose(1, 2)
-        k = self.k_proj(kv_in).view(bsz, hist_len, self.n_heads, self.d_head).transpose(1, 2)
-        v = self.v_proj(kv_in).view(bsz, hist_len, self.n_heads, self.d_head).transpose(1, 2)
-
         q = self.q_norm(q)
-        k = self.k_norm(k)
 
         scores = torch.matmul(q, k.transpose(-2, -1)).float() * self.scale
         scores = scores.masked_fill(~safe_mask[:, None, None, :], -1e9)
@@ -304,11 +433,22 @@ class GABBlock(nn.Module):
         x: torch.Tensor,
         hist_tokens: torch.Tensor | None = None,
         history_mask: torch.Tensor | None = None,
+        *,
+        precomputed_kv: tuple[torch.Tensor, torch.Tensor] | None = None,
+        precomputed_mask: tuple[torch.Tensor, torch.Tensor] | None = None,
+        precomputed_qkv_w: torch.Tensor | None = None,
+        precomputed_gate_up_w: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        x = x + self.self_attn(self.norm1(x))
+        x = x + self.self_attn(self.norm1(x), precomputed_qkv_w=precomputed_qkv_w)
         if self.cross_attn is not None and hist_tokens is not None and history_mask is not None:
-            x = x + self.cross_attn(x, hist_tokens, history_mask)
-        x = x + self.ffn(self.norm2(x))
+            x = x + self.cross_attn(
+                x,
+                hist_tokens,
+                history_mask,
+                precomputed_kv=precomputed_kv,
+                precomputed_mask=precomputed_mask,
+            )
+        x = x + self.ffn(self.norm2(x), precomputed_gate_up_w=precomputed_gate_up_w)
         return x
 
 
@@ -332,7 +472,7 @@ class TemporalStem(nn.Module):
         t_state = self.game_state_proj(temporal_feats[:, 18:24])
         t_cls = self.global_cls_proj(temporal_feats)
         tokens = torch.stack((t_elo_tc, t_clock, t_state, t_cls), dim=1)
-        return self.norm(tokens + self.token_emb)
+        return self.norm(tokens + self.token_emb.to(tokens.dtype))
 
 
 class BoardStem(nn.Module):
@@ -347,7 +487,7 @@ class BoardStem(nn.Module):
 
     def forward(self, board_feats: torch.Tensor) -> torch.Tensor:
         h = self.fc2(F.silu(self.fc1(board_feats)))
-        return self.norm(h + self.square_emb)
+        return self.norm(h + self.square_emb.to(h.dtype))
 
 
 class FactorizedPolicyHead(nn.Module):
@@ -380,16 +520,32 @@ class FactorizedPolicyHead(nn.Module):
         self.register_buffer("move_pair_idx", pair_idx)
         self.register_buffer("move_promo_slot", promo_slot)
 
+        # Non-persistent sparse underpromotion indices avoid backward zero_slot atomicAdd collisions.
+        promo_move_indices = torch.nonzero(promo_slot > 0, as_tuple=False).squeeze(-1)
+        promo_rank8_slots = promo_slot[promo_move_indices] - 1
+        self.register_buffer("_promo_move_indices", promo_move_indices, persistent=False)
+        self.register_buffer("_promo_rank8_slots", promo_rank8_slots, persistent=False)
+
     def forward(self, sq_h: torch.Tensor) -> torch.Tensor:
         bsz = sq_h.shape[0]
-        from_q = self.from_proj(sq_h)  # [B, 64, d_pol]
-        to_k = self.to_proj(sq_h)  # [B, 64, d_pol]
+        if not torch.onnx.is_in_onnx_export():
+            w_ft = torch.cat(
+                (self.from_proj.weight.to(sq_h.dtype), self.to_proj.weight.to(sq_h.dtype)),
+                dim=0,
+            )
+            from_q, to_k = F.linear(sq_h, w_ft).chunk(2, dim=-1)
+        else:
+            from_q = self.from_proj(sq_h)  # [B, 64, d_pol]
+            to_k = self.to_proj(sq_h)  # [B, 64, d_pol]
         pair_logits = torch.matmul(from_q, to_k.transpose(-2, -1)) * self.scale  # [B, 64, 64]
         base_logits = pair_logits.reshape(bsz, NUM_BOARD_SQUARES * NUM_BOARD_SQUARES).index_select(
             1, self.move_pair_idx
         )
 
         rank8_promo = self.promo_proj(sq_h[:, 56:64, :]).reshape(bsz, 24)
+        if not torch.onnx.is_in_onnx_export():
+            promo_vals = rank8_promo.index_select(1, self._promo_rank8_slots).to(base_logits.dtype)
+            return base_logits.index_add(1, self._promo_move_indices, promo_vals)
         zero_slot = rank8_promo.new_zeros((bsz, 1))
         promo_table = torch.cat((zero_slot, rank8_promo), dim=1)  # [B, 25]
         promo_bias = promo_table.index_select(1, self.move_promo_slot)
@@ -527,18 +683,50 @@ class PonderSys1Model(nn.Module):
                     device=history_feats.device,
                 )
 
+        precomputed_mask: tuple[torch.Tensor, torch.Tensor] | None = None
+        if hist_tokens is not None and history_mask is not None:
+            precomputed_mask = HistoryCrossAttention.build_safe_mask(history_mask)
+
         if self.config.arm == "looped_gab":
             assert self.loop_emb is not None and self.loop_gate is not None
+            in_onnx = torch.onnx.is_in_onnx_export()
+            block_kvs: list[tuple[torch.Tensor, torch.Tensor] | None] = [
+                block.cross_attn.precompute_kv(hist_tokens)
+                if (block.cross_attn is not None and hist_tokens is not None)
+                else None
+                for block in self.blocks
+            ]
+            block_qkv_ws: list[torch.Tensor | None] = [
+                None if in_onnx else block.self_attn.fused_qkv_weight(x.dtype)
+                for block in self.blocks
+            ]
+            block_gu_ws: list[torch.Tensor | None] = [
+                None if in_onnx else block.ffn.fused_gate_up_weight(x.dtype)
+                for block in self.blocks
+            ]
             for loop_idx in range(self.config.n_loops):
                 h_in = x
-                h = x + self.loop_emb[loop_idx]
-                for block in self.blocks:
-                    h = block(h, hist_tokens, history_mask)
-                gate = torch.sigmoid(self.loop_gate[loop_idx])
+                h = x + self.loop_emb[loop_idx].to(x.dtype)
+                for block, kv, qkv_w, gu_w in zip(self.blocks, block_kvs, block_qkv_ws, block_gu_ws):
+                    h = block(
+                        h,
+                        hist_tokens,
+                        history_mask,
+                        precomputed_kv=kv,
+                        precomputed_mask=precomputed_mask,
+                        precomputed_qkv_w=qkv_w,
+                        precomputed_gate_up_w=gu_w,
+                    )
+                gate = torch.sigmoid(self.loop_gate[loop_idx].to(x.dtype))
                 x = h_in + gate * (h - h_in)
         else:
             for block in self.blocks:
-                x = block(x, hist_tokens, history_mask)
+                x = block(
+                    x,
+                    hist_tokens,
+                    history_mask,
+                    precomputed_mask=precomputed_mask,
+                )
 
         x = self.final_norm(x)
         global_tok = x[:, 3, :]  # global_cls token [B, D]

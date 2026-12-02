@@ -393,6 +393,66 @@ class EncodedSys1Dataset(Dataset[dict[str, torch.Tensor]]):
             "has_teacher_think": d["has_teacher_think"][idx],
         }
 
+    def __getitems__(self, indices: list[int]) -> dict[str, torch.Tensor]:
+        idx = torch.as_tensor(indices, dtype=torch.long)
+        d = self._data
+        return {k: v[idx] for k, v in d.items()}
+
+
+class MultiShardEncodedDataset(Dataset[dict[str, torch.Tensor]]):
+    """Multi-shard pre-encoded dataset with vectorized __getitems__ batch gathering."""
+
+    def __init__(self, shards: Sequence[EncodedSys1Dataset]) -> None:
+        if not shards:
+            raise ValueError("MultiShardEncodedDataset requires at least one shard")
+        self._shards = [s._data for s in shards]
+        sizes = [len(s) for s in shards]
+        self._cum_sizes = torch.tensor(sizes, dtype=torch.long).cumsum(dim=0)
+        self._total = int(self._cum_sizes[-1].item())
+        self._keys = tuple(self._shards[0].keys())
+
+    def __len__(self) -> int:
+        return self._total
+
+    def __getitem__(self, idx: int) -> dict[str, torch.Tensor]:
+        if idx < 0:
+            idx += self._total
+        shard_id = int(torch.searchsorted(self._cum_sizes, idx, right=True).item())
+        base = 0 if shard_id == 0 else int(self._cum_sizes[shard_id - 1].item())
+        local = idx - base
+        d = self._shards[shard_id]
+        return {k: d[k][local] for k in self._keys}
+
+    def __getitems__(self, indices: list[int]) -> dict[str, torch.Tensor]:
+        idx = torch.as_tensor(indices, dtype=torch.long)
+        shard_ids = torch.searchsorted(self._cum_sizes, idx, right=True)
+        order = torch.argsort(shard_ids)
+        sorted_sids = shard_ids[order]
+        sorted_idx = idx[order]
+        uniq_sids, counts = torch.unique_consecutive(sorted_sids, return_counts=True)
+
+        sid_list = uniq_sids.tolist()
+        cnt_list = counts.tolist()
+        local_slices: list[tuple[dict[str, torch.Tensor], torch.Tensor]] = []
+        pos = 0
+        for sid, cnt in zip(sid_list, cnt_list):
+            base = 0 if sid == 0 else int(self._cum_sizes[sid - 1].item())
+            local = sorted_idx[pos : pos + cnt] - base
+            local_slices.append((self._shards[sid], local))
+            pos += cnt
+
+        if len(local_slices) == 1:
+            d, local = local_slices[0]
+            return {k: d[k][local] for k in self._keys}
+        return {
+            k: torch.cat([d[k][local] for d, local in local_slices], dim=0)
+            for k in self._keys
+        }
+
+
+def _identity_collate(batch: Any) -> Any:
+    return batch
+
 
 def build_or_load_encoded_cache(
     shard_paths: Sequence[str | Path],
@@ -488,15 +548,23 @@ def _normalize_cache_paths(cache_spec: str | Sequence[str | Path] | None) -> tup
 
 def load_encoded_caches(cache_paths: Sequence[str | Path]) -> Dataset[dict[str, torch.Tensor]]:
     """Load one or more pre-encoded .pt tensor caches without duplicating memory."""
-    datasets: list[EncodedSys1Dataset] = []
+    from concurrent.futures import ThreadPoolExecutor
+
+    resolved = [Path(raw_path) for raw_path in cache_paths]
     t0 = time.monotonic()
-    total_rows = 0
-    for raw_path in cache_paths:
-        path = Path(raw_path)
+
+    def _load_one(path: Path) -> EncodedSys1Dataset:
         payload = torch.load(path, map_location="cpu", weights_only=True)
-        ds = EncodedSys1Dataset(payload)
-        datasets.append(ds)
-        total_rows += len(ds)
+        return EncodedSys1Dataset(payload)
+
+    if len(resolved) <= 2:
+        datasets = [_load_one(p) for p in resolved]
+    else:
+        max_workers = min(8, len(resolved))
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            datasets = list(pool.map(_load_one, resolved))
+
+    total_rows = sum(len(ds) for ds in datasets)
     dt = max(time.monotonic() - t0, 1e-6)
     print(
         f"[sys1] loaded {len(datasets)} encoded cache(s) ({total_rows} rows in {dt:.1f}s)",
@@ -504,7 +572,138 @@ def load_encoded_caches(cache_paths: Sequence[str | Path]) -> Dataset[dict[str, 
     )
     if len(datasets) == 1:
         return datasets[0]
-    return ConcatDataset(datasets)
+    return MultiShardEncodedDataset(datasets)
+
+
+def load_encoded_caches_contiguous(cache_paths: Sequence[str | Path]) -> dict[str, torch.Tensor]:
+    """Load shards in parallel and concatenate key-by-key (freeing per-shard tensors as we go)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    resolved = [Path(raw_path) for raw_path in cache_paths]
+    t0 = time.monotonic()
+
+    def _load_raw(path: Path) -> dict[str, torch.Tensor]:
+        return torch.load(path, map_location="cpu", weights_only=True)
+
+    if len(resolved) <= 2:
+        raw_list = [_load_raw(p) for p in resolved]
+    else:
+        max_workers = min(8, len(resolved))
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            raw_list = list(pool.map(_load_raw, resolved))
+
+    if len(raw_list) == 1:
+        merged = raw_list[0]
+    else:
+        keys = list(raw_list[0].keys())
+        merged = {}
+        for k in keys:
+            parts = [d.pop(k) for d in raw_list]
+            merged[k] = torch.cat(parts, dim=0)
+            del parts
+        raw_list.clear()
+
+    total_rows = int(merged["board_feats"].shape[0])
+    total_gib = sum(t.numel() * t.element_size() for t in merged.values()) / (1024**3)
+    dt = max(time.monotonic() - t0, 1e-6)
+    print(
+        f"[sys1] loaded {len(resolved)} cache(s) into contiguous RAM "
+        f"({total_rows} rows, {total_gib:.2f} GiB in {dt:.1f}s)",
+        flush=True,
+    )
+    return merged
+
+
+class _ContiguousRingLoader:
+    """Zero-IPC contiguous tensor batch iterator with 2-slot pinned host ring buffer."""
+
+    def __init__(
+        self,
+        tensors: dict[str, torch.Tensor],
+        *,
+        batch_size: int,
+        seed: int,
+        pin_memory: bool,
+        drop_last: bool = True,
+    ) -> None:
+        self._data = tensors
+        self._n = int(tensors["board_feats"].shape[0])
+        self._batch_size = int(batch_size)
+        self._pin_memory = bool(pin_memory)
+        self._drop_last = bool(drop_last)
+        self._gen = torch.Generator()
+        self._gen.manual_seed(int(seed))
+        self._keys = tuple(tensors.keys())
+        # Pre-allocate 2 pinned host batch buffers for zero-allocation async gathers.
+        self._ring: list[dict[str, torch.Tensor]] = []
+        for _ in range(2):
+            slot: dict[str, torch.Tensor] = {}
+            for k in self._keys:
+                src = tensors[k]
+                buf = torch.empty((self._batch_size, *src.shape[1:]), dtype=src.dtype)
+                if self._pin_memory:
+                    buf = buf.pin_memory()
+                slot[k] = buf
+            self._ring.append(slot)
+
+    def __len__(self) -> int:
+        if self._drop_last and self._n >= self._batch_size:
+            return self._n // self._batch_size
+        return max(1, (self._n + self._batch_size - 1) // self._batch_size)
+
+    def __iter__(self) -> Iterator[dict[str, torch.Tensor]]:
+        import queue
+        import threading
+
+        perm = torch.randperm(self._n, generator=self._gen)
+        n_full = self._n // self._batch_size
+        n_batches = n_full if (self._drop_last and n_full > 0) else len(self)
+        ready_q: queue.Queue[dict[str, torch.Tensor] | None] = queue.Queue(maxsize=1)
+        free_q: queue.Queue[int] = queue.Queue()
+        free_q.put(0)
+        free_q.put(1)
+        stop_ev = threading.Event()
+
+        def _producer() -> None:
+            try:
+                for b_idx in range(n_batches):
+                    if stop_ev.is_set():
+                        return
+                    start = b_idx * self._batch_size
+                    end = min(start + self._batch_size, self._n)
+                    idx = perm[start:end]
+                    if idx.numel() == self._batch_size:
+                        slot_id = free_q.get()
+                        if stop_ev.is_set():
+                            return
+                        slot = self._ring[slot_id]
+                        for k in self._keys:
+                            torch.index_select(self._data[k], 0, idx, out=slot[k])
+                        ready_q.put((slot_id, slot))  # type: ignore[arg-type]
+                    else:
+                        partial = {k: torch.index_select(self._data[k], 0, idx) for k in self._keys}
+                        ready_q.put((-1, partial))  # type: ignore[arg-type]
+            finally:
+                ready_q.put(None)
+
+        worker = threading.Thread(target=_producer, daemon=True)
+        worker.start()
+        try:
+            while True:
+                item = ready_q.get()
+                if item is None:
+                    break
+                slot_id, batch = item  # type: ignore[misc]
+                yield batch
+                if slot_id >= 0:
+                    free_q.put(slot_id)
+        finally:
+            stop_ev.set()
+            try:
+                free_q.put_nowait(0)
+            except Exception:
+                pass
+            worker.join(timeout=5.0)
 
 
 @dataclass(slots=True, frozen=True)
@@ -532,8 +731,12 @@ class TrainSys1Config:
     think_loss_weight: float = 0.15
     think_teacher_weight: float = 0.5
     ema_decay: float = 0.999
+    ema_no_warmup: bool = False
+    freeze_resign_head: bool = False
+    select_metric: str = "val_loss"
     bf16: bool = False
     fp16: bool = False
+    fp8: bool = False
     num_workers: int = 0
     seed: int = 0
     device: str = "auto"
@@ -544,6 +747,8 @@ class TrainSys1Config:
     resume: str | None = None
     resume_weights_only: bool = False
     compile_model: bool = False
+    compile_mode: str = "default"
+    contiguous_ram: bool = False
     train_cache: str | tuple[str, ...] | None = None
     val_cache: str | None = None
     hf_repo: str | None = None
@@ -554,6 +759,7 @@ class TrainSys1Config:
     n_loops: int | None = None
     d_ff: int | None = None
     policy_head_dim: int | None = None
+    dropout: float | None = None
     min_muon_dim: int = 64
 
     def __post_init__(self) -> None:
@@ -575,6 +781,10 @@ class TrainSys1Config:
             raise ValueError(f"resign_pos_weight must be > 0, got {self.resign_pos_weight}")
         if not (0.0 <= self.ema_decay < 1.0):
             raise ValueError(f"ema_decay must lie in [0, 1), got {self.ema_decay}")
+        if self.select_metric not in ("val_loss", "val_move_ce"):
+            raise ValueError(f"select_metric must be 'val_loss' or 'val_move_ce', got {self.select_metric!r}")
+        if self.dropout is not None and not (0.0 <= self.dropout < 1.0):
+            raise ValueError(f"dropout must lie in [0, 1), got {self.dropout}")
         if not _MONTH_RE.match(self.max_train_month):
             raise ValueError(f"invalid max_train_month {self.max_train_month!r}")
 
@@ -603,57 +813,86 @@ def build_sys1_config(cfg: TrainSys1Config) -> Sys1Config:
         data["d_ff"] = int(cfg.d_ff)
     if cfg.policy_head_dim is not None and "policy_head_dim" in data:
         data["policy_head_dim"] = int(cfg.policy_head_dim)
+    if cfg.dropout is not None and "dropout" in data:
+        data["dropout"] = float(cfg.dropout)
     return Sys1Config(**data)
 
 
-def compute_sys1_loss(
-    out: Any,
-    batch: dict[str, torch.Tensor],
-    *,
+def _sys1_loss_tensors(
+    policy_logits: torch.Tensor,
+    wdl_logits: torch.Tensor,
+    resign_logit: torch.Tensor,
+    think_logits: torch.Tensor,
+    legal_mask: torch.Tensor,
+    target_move_idx: torch.Tensor,
+    wdl_target: torch.Tensor,
+    target_resign: torch.Tensor,
+    target_think_bin: torch.Tensor,
+    teacher_idxs: torch.Tensor,
+    teacher_probs: torch.Tensor,
+    has_t_policy: torch.Tensor,
+    teacher_wdl: torch.Tensor,
+    has_t_wdl: torch.Tensor,
+    teacher_think_s: torch.Tensor,
+    has_t_think: torch.Tensor,
     bin_centers: torch.Tensor,
-    distill_alpha: float = 0.5,
-    distill_temp: float = 1.0,
-    wdl_weight: float = 0.25,
-    resign_weight: float = 0.20,
-    resign_pos_weight: float = 1.0,
-    think_weight: float = 0.15,
-    think_teacher_weight: float = 0.5,
-) -> tuple[torch.Tensor, dict[str, float]]:
-    """Compute multi-task System-1 loss with optional sparse top-K teacher distillation."""
-    policy_logits = out.policy_logits.float()
-    wdl_logits = out.wdl_logits.float()
-    resign_logit = out.resign_logit.float().reshape(-1)
-    think_logits = out.think_logits.float()
+    distill_alpha: float,
+    distill_temp: float,
+    wdl_weight: float,
+    resign_weight: float,
+    resign_pos_weight: float,
+    think_weight: float,
+    think_teacher_weight: float,
+) -> tuple[
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+]:
+    """Branchless, GPU-sync-free core System-1 loss returning loss tensors."""
+    policy_logits = policy_logits.float()
+    wdl_logits = wdl_logits.float()
+    resign_logit = resign_logit.float().reshape(-1)
+    think_logits = think_logits.float()
 
-    legal_mask = batch["legal_mask"]
-    target_move_idx = batch["target_move_idx"]
-    wdl_target = batch["wdl_target"]
-    target_resign = batch["target_resign"].float().reshape(-1)
-    target_think_bin = batch["target_think_bin"]
+    target_resign = target_resign.float().reshape(-1)
+    teacher_probs = teacher_probs.float()
+    teacher_wdl = teacher_wdl.float()
+    teacher_think_s = teacher_think_s.float()
 
-    teacher_idxs = batch["teacher_move_idxs"]
-    teacher_probs = batch["teacher_move_probs"].float()
-    has_t_policy = batch["has_teacher_policy"]
-    teacher_wdl = batch["teacher_wdl"].float()
-    has_t_wdl = batch["has_teacher_wdl"]
-    teacher_think_s = batch["teacher_think_s"].float()
-    has_t_think = batch["has_teacher_think"]
-
-    # 1. Policy move loss: hard CE + optional soft KL on legal-masked logits.
+    # 1. Policy move loss: single full-vocab log_softmax when temp == 1.0.
     has_any_legal = legal_mask.any(dim=-1, keepdim=True)
     safe_legal_mask = torch.where(has_any_legal, legal_mask, torch.ones_like(legal_mask))
     masked_logits = policy_logits.masked_fill(~safe_legal_mask, -1e9)
 
     valid_hard_move = target_move_idx >= 0
-    ce_per_row = F.cross_entropy(
-        masked_logits,
-        target_move_idx,
-        ignore_index=-100,
-        reduction="none",
-    )
+    safe_target_idx = target_move_idx.clamp(0, VOCAB_SIZE - 1)
 
     temp = float(distill_temp)
-    log_q_t = F.log_softmax(masked_logits / temp, dim=-1)
+    if temp == 1.0:
+        log_q_t = F.log_softmax(masked_logits, dim=-1)
+        ce_per_row = torch.where(
+            valid_hard_move,
+            -log_q_t.gather(1, safe_target_idx.unsqueeze(-1)).squeeze(-1),
+            torch.zeros_like(resign_logit),
+        )
+    else:
+        ce_per_row = F.cross_entropy(
+            masked_logits,
+            target_move_idx,
+            ignore_index=-100,
+            reduction="none",
+        )
+        log_q_t = F.log_softmax(masked_logits / temp, dim=-1)
+
     gathered_log_q = log_q_t.gather(1, teacher_idxs.clamp(0, VOCAB_SIZE - 1))
     t_probs_safe = teacher_probs.clamp_min(0.0)
     kl_terms = torch.where(
@@ -678,20 +917,18 @@ def compute_sys1_loss(
     move_per_row = torch.where(soft_only_move, kl_per_row, move_per_row)
 
     active_move = valid_hard_move | use_soft_move
-    if bool(active_move.any()):
-        move_loss = move_per_row[active_move].mean()
-    else:
-        move_loss = policy_logits.sum() * 0.0
+    active_move_f = active_move.float()
+    move_loss = (move_per_row * active_move_f).sum() / active_move_f.sum().clamp_min(1.0)
 
-    # 2. WDL loss: hard CE on mover_outcome + optional KL on teacher_wdl.
+    # 2. WDL loss: branchless masked mean over hard CE + soft KL.
     valid_hard_wdl = wdl_target >= 0
-    wdl_ce_per_row = F.cross_entropy(
-        wdl_logits,
-        wdl_target,
-        ignore_index=-100,
-        reduction="none",
-    )
     log_q_wdl = F.log_softmax(wdl_logits, dim=-1)
+    safe_wdl_target = wdl_target.clamp(0, 2)
+    wdl_ce_per_row = torch.where(
+        valid_hard_wdl,
+        -log_q_wdl.gather(1, safe_wdl_target.unsqueeze(-1)).squeeze(-1),
+        torch.zeros_like(resign_logit),
+    )
     t_wdl_safe = teacher_wdl.clamp_min(0.0)
     wdl_kl_per_row = torch.where(
         t_wdl_safe > 0.0,
@@ -709,35 +946,43 @@ def compute_sys1_loss(
     wdl_per_row = torch.where(valid_hard_wdl & (~use_soft_wdl), wdl_ce_per_row, wdl_per_row)
     wdl_per_row = torch.where((~valid_hard_wdl) & use_soft_wdl, wdl_kl_per_row, wdl_per_row)
 
-    active_wdl = valid_hard_wdl | use_soft_wdl
-    if bool(active_wdl.any()):
-        wdl_loss = wdl_per_row[active_wdl].mean()
+    active_wdl_f = (valid_hard_wdl | use_soft_wdl).float()
+    wdl_loss = (wdl_per_row * active_wdl_f).sum() / active_wdl_f.sum().clamp_min(1.0)
+
+    # 3. Resign loss: exact BCEWithLogitsLoss with configurable pos_weight (no per-step H2D alloc).
+    if resign_pos_weight == 1.0:
+        resign_loss = F.binary_cross_entropy_with_logits(resign_logit, target_resign)
     else:
-        wdl_loss = wdl_logits.sum() * 0.0
+        log_sig = F.logsigmoid(resign_logit)
+        log_1msig = F.logsigmoid(-resign_logit)
+        resign_loss = -(
+            float(resign_pos_weight) * target_resign * log_sig
+            + (1.0 - target_resign) * log_1msig
+        ).mean()
 
-    # 3. Resign loss: BCEWithLogitsLoss with configurable pos_weight.
-    pos_w = torch.tensor(float(resign_pos_weight), dtype=torch.float32, device=resign_logit.device)
-    resign_loss = F.binary_cross_entropy_with_logits(
-        resign_logit,
-        target_resign,
-        pos_weight=pos_w,
-    )
-
-    # 4. Think-time loss: CE on discrete think bins + optional Huber on teacher_think_s.
+    # 4. Think-time loss: branchless masked CE + Huber on teacher_think_s.
     valid_hard_think = target_think_bin >= 0
-    if bool(valid_hard_think.any()):
-        think_ce = F.cross_entropy(think_logits, target_think_bin, ignore_index=-100)
-    else:
-        think_ce = think_logits.sum() * 0.0
+    log_q_think = F.log_softmax(think_logits, dim=-1)
+    safe_think_bin = target_think_bin.clamp(0, think_logits.shape[-1] - 1)
+    think_ce_per_row = torch.where(
+        valid_hard_think,
+        -log_q_think.gather(1, safe_think_bin.unsqueeze(-1)).squeeze(-1),
+        torch.zeros_like(resign_logit),
+    )
+    valid_think_f = valid_hard_think.float()
+    think_ce = (think_ce_per_row * valid_think_f).sum() / valid_think_f.sum().clamp_min(1.0)
 
-    if bool(has_t_think.any()) and think_teacher_weight > 0.0:
-        think_probs = F.softmax(think_logits, dim=-1)
+    if think_teacher_weight > 0.0:
+        think_probs = log_q_think.exp()
         pred_think_s = (think_probs * bin_centers.to(think_probs.device, think_probs.dtype)).sum(dim=-1)
-        think_soft = F.huber_loss(
-            torch.log1p(pred_think_s[has_t_think].clamp_min(0.0)),
-            torch.log1p(teacher_think_s[has_t_think].clamp_min(0.0)),
+        think_huber_per_row = F.huber_loss(
+            torch.log1p(pred_think_s.clamp_min(0.0)),
+            torch.log1p(teacher_think_s.clamp_min(0.0)),
             delta=1.0,
+            reduction="none",
         )
+        has_tt_f = has_t_think.float()
+        think_soft = (think_huber_per_row * has_tt_f).sum() / has_tt_f.sum().clamp_min(1.0)
         think_loss = think_ce + float(think_teacher_weight) * think_soft
     else:
         think_soft = think_logits.sum() * 0.0
@@ -749,25 +994,115 @@ def compute_sys1_loss(
         + float(resign_weight) * resign_loss
         + float(think_weight) * think_loss
     )
+    top1_pred = masked_logits.detach().argmax(dim=-1)
+
+    return (
+        total,
+        move_loss,
+        wdl_loss,
+        resign_loss,
+        think_loss,
+        think_soft,
+        top1_pred,
+        ce_per_row,
+        kl_per_row,
+        valid_hard_move,
+        use_soft_move,
+        target_move_idx,
+    )
+
+
+def compute_sys1_loss(
+    out: Any,
+    batch: dict[str, torch.Tensor],
+    *,
+    bin_centers: torch.Tensor,
+    distill_alpha: float = 0.5,
+    distill_temp: float = 1.0,
+    wdl_weight: float = 0.25,
+    resign_weight: float = 0.20,
+    resign_pos_weight: float = 1.0,
+    think_weight: float = 0.15,
+    think_teacher_weight: float = 0.5,
+    return_metrics: bool = True,
+    loss_kernel: Any = _sys1_loss_tensors,
+) -> tuple[torch.Tensor, dict[str, float]]:
+    """Compute multi-task System-1 loss with optional sparse top-K teacher distillation."""
+    (
+        total,
+        move_loss,
+        wdl_loss,
+        resign_loss,
+        think_loss,
+        think_soft,
+        top1_pred,
+        ce_per_row,
+        kl_per_row,
+        valid_hard_move,
+        use_soft_move,
+        target_move_idx,
+    ) = loss_kernel(
+        out.policy_logits,
+        out.wdl_logits,
+        out.resign_logit,
+        out.think_logits,
+        batch["legal_mask"],
+        batch["target_move_idx"],
+        batch["wdl_target"],
+        batch["target_resign"],
+        batch["target_think_bin"],
+        batch["teacher_move_idxs"],
+        batch["teacher_move_probs"],
+        batch["has_teacher_policy"],
+        batch["teacher_wdl"],
+        batch["has_teacher_wdl"],
+        batch["teacher_think_s"],
+        batch["has_teacher_think"],
+        bin_centers,
+        float(distill_alpha),
+        float(distill_temp),
+        float(wdl_weight),
+        float(resign_weight),
+        float(resign_pos_weight),
+        float(think_weight),
+        float(think_teacher_weight),
+    )
+
+    if not return_metrics:
+        return total, {}
 
     with torch.no_grad():
-        top1_acc = 0.0
-        if bool(valid_hard_move.any()):
-            preds = masked_logits[valid_hard_move].argmax(dim=-1)
-            top1_acc = float((preds == target_move_idx[valid_hard_move]).float().mean().item())
-        hard_ce_mean = float(ce_per_row[valid_hard_move].mean().item()) if bool(valid_hard_move.any()) else 0.0
-        kl_mean = float(kl_per_row[use_soft_move].mean().item()) if bool(use_soft_move.any()) else 0.0
+        valid_f = valid_hard_move.float()
+        valid_cnt = valid_f.sum()
+        top1_t = ((top1_pred == target_move_idx).float() * valid_f).sum() / valid_cnt.clamp_min(1.0)
+        ce_t = (ce_per_row * valid_f).sum() / valid_cnt.clamp_min(1.0)
+        soft_f = use_soft_move.float()
+        kl_t = (kl_per_row * soft_f).sum() / soft_f.sum().clamp_min(1.0)
+        # Single batched GPU->CPU transfer for all scalar logging metrics.
+        vals = torch.stack(
+            [
+                total.detach(),
+                move_loss.detach(),
+                ce_t,
+                kl_t,
+                wdl_loss.detach(),
+                resign_loss.detach(),
+                think_loss.detach(),
+                think_soft.detach(),
+                top1_t,
+            ]
+        ).tolist()
 
     metrics = {
-        "loss": float(total.detach().item()),
-        "move_loss": float(move_loss.detach().item()),
-        "move_ce": hard_ce_mean,
-        "move_kl": kl_mean,
-        "wdl_loss": float(wdl_loss.detach().item()),
-        "resign_loss": float(resign_loss.detach().item()),
-        "think_loss": float(think_loss.detach().item()),
-        "think_soft": float(think_soft.detach().item()),
-        "top1": top1_acc,
+        "loss": float(vals[0]),
+        "move_loss": float(vals[1]),
+        "move_ce": float(vals[2]),
+        "move_kl": float(vals[3]),
+        "wdl_loss": float(vals[4]),
+        "resign_loss": float(vals[5]),
+        "think_loss": float(vals[6]),
+        "think_soft": float(vals[7]),
+        "top1": float(vals[8]),
     }
     return total, metrics
 
@@ -775,7 +1110,7 @@ def compute_sys1_loss(
 def _cosine_lr_multiplier(step: int, total_steps: int, warmup_steps: int, min_ratio: float) -> float:
     if total_steps <= 1:
         return 1.0
-    eff_warmup = min(warmup_steps, max(1, total_steps // 10))
+    eff_warmup = min(max(0, warmup_steps), max(1, total_steps - 1))
     if step < eff_warmup:
         return float(step + 1) / float(max(1, eff_warmup))
     progress = float(step - eff_warmup) / float(max(1, total_steps - eff_warmup))
@@ -799,6 +1134,7 @@ def _apply_lr_schedule(
 
 
 _BIT_SHIFTS_CACHE: dict[torch.device, torch.Tensor] = {}
+_INPUT_FEAT_KEYS = frozenset({"board_feats", "temporal_feats", "history_feats"})
 _FLOAT_KEYS = frozenset(
     {
         "board_feats",
@@ -822,7 +1158,12 @@ def _unpack_legal_mask_batch(packed: torch.Tensor) -> torch.Tensor:
     return bits[:, :VOCAB_SIZE].bool()
 
 
-def _move_batch_to_device(batch: dict[str, torch.Tensor], device: torch.device) -> dict[str, torch.Tensor]:
+def _move_batch_to_device(
+    batch: dict[str, torch.Tensor],
+    device: torch.device,
+    *,
+    use_bf16: bool = False,
+) -> dict[str, torch.Tensor]:
     non_blocking = device.type == "cuda"
     moved: dict[str, torch.Tensor] = {}
     for k, v in batch.items():
@@ -831,7 +1172,10 @@ def _move_batch_to_device(batch: dict[str, torch.Tensor], device: torch.device) 
             moved["legal_mask"] = _unpack_legal_mask_batch(packed)
             continue
         t = v.to(device, non_blocking=non_blocking)
-        if k in _FLOAT_KEYS and t.dtype != torch.float32:
+        if use_bf16 and device.type == "cuda" and k in _INPUT_FEAT_KEYS:
+            if t.dtype != torch.bfloat16:
+                t = t.to(torch.bfloat16)
+        elif k in _FLOAT_KEYS and t.dtype != torch.float32:
             t = t.float()
         elif k in _LONG_KEYS and t.dtype != torch.long:
             t = t.long()
@@ -1008,36 +1352,53 @@ def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     metrics_path = out_dir / "metrics.jsonl"
 
-    if train_cache_paths:
-        if all(p.exists() for p in train_cache_paths):
-            train_ds: Dataset[dict[str, torch.Tensor]] = load_encoded_caches(train_cache_paths)
-        elif len(train_cache_paths) == 1:
-            if not cfg.train_shards:
-                raise ValueError(f"train_shards required to build missing cache {train_cache_paths[0]}")
-            train_ds = build_or_load_encoded_cache(
+    train_rows = 0
+    if train_cache_paths and cfg.contiguous_ram and all(p.exists() for p in train_cache_paths):
+        contiguous_tensors = load_encoded_caches_contiguous(train_cache_paths)
+        train_rows = int(contiguous_tensors["board_feats"].shape[0])
+        train_loader: Any = _ContiguousRingLoader(
+            contiguous_tensors,
+            batch_size=cfg.batch_size,
+            seed=cfg.seed,
+            pin_memory=(device.type == "cuda"),
+            drop_last=(train_rows >= cfg.batch_size),
+        )
+    else:
+        if train_cache_paths:
+            if all(p.exists() for p in train_cache_paths):
+                train_ds: Dataset[dict[str, torch.Tensor]] = load_encoded_caches(train_cache_paths)
+            elif len(train_cache_paths) == 1:
+                if not cfg.train_shards:
+                    raise ValueError(f"train_shards required to build missing cache {train_cache_paths[0]}")
+                train_ds = build_or_load_encoded_cache(
+                    cfg.train_shards,
+                    train_cache_paths[0],
+                    max_train_month=cfg.max_train_month,
+                )
+            else:
+                missing = [str(p) for p in train_cache_paths if not p.exists()]
+                raise FileNotFoundError(f"missing pre-encoded train cache(s): {missing}")
+        else:
+            train_ds = Sys1ParquetDataset(
                 cfg.train_shards,
-                train_cache_paths[0],
                 max_train_month=cfg.max_train_month,
             )
-        else:
-            missing = [str(p) for p in train_cache_paths if not p.exists()]
-            raise FileNotFoundError(f"missing pre-encoded train cache(s): {missing}")
-    else:
-        train_ds = Sys1ParquetDataset(
-            cfg.train_shards,
-            max_train_month=cfg.max_train_month,
+        train_rows = len(train_ds)
+        train_is_encoded = isinstance(train_ds, (EncodedSys1Dataset, MultiShardEncodedDataset))
+        train_gen = torch.Generator()
+        train_gen.manual_seed(cfg.seed)
+        train_loader = DataLoader(
+            train_ds,
+            batch_size=cfg.batch_size,
+            shuffle=True,
+            drop_last=(train_rows >= cfg.batch_size),
+            num_workers=cfg.num_workers,
+            pin_memory=(device.type == "cuda"),
+            persistent_workers=(cfg.num_workers > 0),
+            prefetch_factor=(4 if cfg.num_workers > 0 else None),
+            collate_fn=(_identity_collate if train_is_encoded else None),
+            generator=train_gen,
         )
-    train_gen = torch.Generator()
-    train_gen.manual_seed(cfg.seed)
-    train_loader = DataLoader(
-        train_ds,
-        batch_size=cfg.batch_size,
-        shuffle=True,
-        num_workers=cfg.num_workers,
-        pin_memory=(device.type == "cuda"),
-        persistent_workers=(cfg.num_workers > 0),
-        generator=train_gen,
-    )
 
     val_loader: DataLoader[dict[str, torch.Tensor]] | None = None
     if cfg.val_parquet is not None or (cfg.val_cache is not None and Path(cfg.val_cache).exists()):
@@ -1056,16 +1417,28 @@ def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
         else:
             assert cfg.val_parquet is not None
             val_ds = Sys1ParquetDataset([cfg.val_parquet], max_train_month=None)
+        val_is_encoded = isinstance(val_ds, (EncodedSys1Dataset, MultiShardEncodedDataset))
         val_loader = DataLoader(
             val_ds,
             batch_size=cfg.batch_size,
             shuffle=False,
             num_workers=0 if val_cached else cfg.num_workers,
             pin_memory=(device.type == "cuda"),
+            collate_fn=(_identity_collate if val_is_encoded else None),
         )
 
     model_cfg = build_sys1_config(cfg)
     model = PonderSys1Model(model_cfg).to(device)
+    if cfg.freeze_resign_head:
+        for p in model.resign_head.parameters():
+            p.requires_grad = False
+
+    if cfg.fp8 and device.type == "cuda":
+        from ponder.train.fp8 import set_sys1_fp8_training
+
+        n_fp8 = set_sys1_fp8_training(model, True)
+        print(f"[sys1:{cfg.arm}] enabled native sm_120 FP8 on {n_fp8} GAB block modules", flush=True)
+
     optimizer = NorMuonAdamW.from_model(
         model,
         lr_muon=cfg.lr_muon,
@@ -1075,7 +1448,7 @@ def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
         min_muon_dim=cfg.min_muon_dim,
         use_bf16=(cfg.bf16 and device.type == "cuda"),
     )
-    ema = ModelEMA(model, decay=cfg.ema_decay, device=device)
+    ema = ModelEMA(model, decay=cfg.ema_decay, device=device, no_warmup=cfg.ema_no_warmup)
 
     start_step = 0
     start_epoch = 0
@@ -1086,7 +1459,7 @@ def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
         if cfg.resume_weights_only:
             weights = ckpt["ema"] if isinstance(ckpt.get("ema"), dict) else ckpt["state_dict"]
             model.load_state_dict(weights)
-            ema = ModelEMA(model, decay=cfg.ema_decay, device=device)
+            ema = ModelEMA(model, decay=cfg.ema_decay, device=device, no_warmup=cfg.ema_no_warmup)
         else:
             model.load_state_dict(ckpt["state_dict"])
             if "optimizer" in ckpt:
@@ -1103,8 +1476,10 @@ def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
             best_val_loss = float(ckpt.get("best_val_loss", float("inf")))
 
     train_model: nn.Module = model
+    loss_kernel: Any = _sys1_loss_tensors
     if cfg.compile_model and hasattr(torch, "compile"):
-        train_model = torch.compile(model)  # type: ignore[assignment]
+        train_model = torch.compile(model, mode=cfg.compile_mode)  # type: ignore[assignment]
+        loss_kernel = torch.compile(_sys1_loss_tensors)
 
     micro_per_epoch = max(1, len(train_loader))
     steps_per_epoch = max(1, math.ceil(micro_per_epoch / cfg.grad_accum))
@@ -1115,6 +1490,33 @@ def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
 
     use_fp16 = bool(cfg.fp16 and not cfg.bf16 and device.type == "cuda")
     scaler = torch.amp.GradScaler("cuda", enabled=use_fp16)
+    prefetch_stream = torch.cuda.Stream(device=device) if device.type == "cuda" else None
+
+    def _iter_device_batches(loader: Any) -> Any:
+        if prefetch_stream is None:
+            for raw in loader:
+                yield _move_batch_to_device(raw, device, use_bf16=cfg.bf16)
+            return
+        it = iter(loader)
+        try:
+            raw_next = next(it)
+        except StopIteration:
+            return
+        with torch.cuda.stream(prefetch_stream):
+            next_batch = _move_batch_to_device(raw_next, device, use_bf16=cfg.bf16)
+        while True:
+            torch.cuda.current_stream(device).wait_stream(prefetch_stream)
+            curr_batch = next_batch
+            for v in curr_batch.values():
+                v.record_stream(torch.cuda.current_stream(device))
+            try:
+                raw_next = next(it)
+            except StopIteration:
+                yield curr_batch
+                return
+            with torch.cuda.stream(prefetch_stream):
+                next_batch = _move_batch_to_device(raw_next, device, use_bf16=cfg.bf16)
+            yield curr_batch
 
     model.train()
     optimizer.zero_grad(set_to_none=True)
@@ -1137,10 +1539,16 @@ def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
 
     while global_step < target_steps:
         epoch += 1
-        for raw_batch in train_loader:
+        for batch in _iter_device_batches(train_loader):
             if global_step >= target_steps:
                 break
-            batch = _move_batch_to_device(raw_batch, device)
+            next_step = global_step + 1
+            need_metrics = (
+                next_step == 1
+                or next_step == target_steps
+                or (cfg.log_every > 0 and next_step % cfg.log_every == 0)
+                or (cfg.save_every > 0 and next_step % cfg.save_every == 0)
+            )
             out = _forward_model(train_model, batch, use_bf16=cfg.bf16, use_fp16=use_fp16, device=device)
             loss, m = compute_sys1_loss(
                 out,
@@ -1153,18 +1561,21 @@ def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
                 resign_pos_weight=cfg.resign_pos_weight,
                 think_weight=cfg.think_loss_weight,
                 think_teacher_weight=cfg.think_teacher_weight,
+                return_metrics=need_metrics,
+                loss_kernel=loss_kernel,
             )
             scaler.scale(loss / cfg.grad_accum).backward()
 
             accum_count += 1
-            accum_loss += m["loss"]
-            accum_move += m["move_loss"]
-            accum_ce += m["move_ce"]
-            accum_kl += m["move_kl"]
-            accum_wdl += m["wdl_loss"]
-            accum_resign += m["resign_loss"]
-            accum_think += m["think_loss"]
-            accum_top1 += m["top1"]
+            if need_metrics:
+                accum_loss += m["loss"]
+                accum_move += m["move_loss"]
+                accum_ce += m["move_ce"]
+                accum_kl += m["move_kl"]
+                accum_wdl += m["wdl_loss"]
+                accum_resign += m["resign_loss"]
+                accum_think += m["think_loss"]
+                accum_top1 += m["top1"]
 
             if accum_count < cfg.grad_accum:
                 continue
@@ -1186,22 +1597,24 @@ def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
             ema.update(model)
 
             global_step += 1
-            inv = 1.0 / float(accum_count)
-            step_record = {
-                "step": float(global_step),
-                "epoch": float(epoch),
-                "loss": accum_loss * inv,
-                "move_loss": accum_move * inv,
-                "move_ce": accum_ce * inv,
-                "move_kl": accum_kl * inv,
-                "wdl_loss": accum_wdl * inv,
-                "resign_loss": accum_resign * inv,
-                "think_loss": accum_think * inv,
-                "top1": accum_top1 * inv,
-                "lr_mult": lr_mult,
-                "elapsed_s": time.monotonic() - t_start,
-            }
-            history.append(step_record)
+            step_record: dict[str, float] = {}
+            if need_metrics:
+                inv = 1.0 / float(accum_count)
+                step_record = {
+                    "step": float(global_step),
+                    "epoch": float(epoch),
+                    "loss": accum_loss * inv,
+                    "move_loss": accum_move * inv,
+                    "move_ce": accum_ce * inv,
+                    "move_kl": accum_kl * inv,
+                    "wdl_loss": accum_wdl * inv,
+                    "resign_loss": accum_resign * inv,
+                    "think_loss": accum_think * inv,
+                    "top1": accum_top1 * inv,
+                    "lr_mult": lr_mult,
+                    "elapsed_s": time.monotonic() - t_start,
+                }
+                history.append(step_record)
 
             accum_count = 0
             accum_loss = 0.0
@@ -1226,14 +1639,24 @@ def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
             if val_loader is not None and cfg.val_every > 0 and (
                 global_step % cfg.val_every == 0 or global_step == target_steps
             ):
-                with ema.swap_in(model):
-                    last_val_metrics = evaluate_sys1(
-                        model,
-                        val_loader,
-                        device=device,
-                        bin_centers=bin_centers,
-                        cfg=cfg,
-                    )
+                if cfg.fp8 and device.type == "cuda":
+                    from ponder.train.fp8 import set_sys1_fp8_training
+
+                    set_sys1_fp8_training(model, False)
+                try:
+                    with ema.swap_in(model):
+                        last_val_metrics = evaluate_sys1(
+                            model,
+                            val_loader,
+                            device=device,
+                            bin_centers=bin_centers,
+                            cfg=cfg,
+                        )
+                finally:
+                    if cfg.fp8 and device.type == "cuda":
+                        from ponder.train.fp8 import set_sys1_fp8_training
+
+                        set_sys1_fp8_training(model, True)
                 _append_jsonl(
                     metrics_path,
                     {"event": "val", "step": global_step, "epoch": epoch, **last_val_metrics},
@@ -1245,8 +1668,9 @@ def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
                     f"wdl={last_val_metrics['val_wdl_loss']:.4f} resign={last_val_metrics['val_resign_loss']:.4f}",
                     flush=True,
                 )
-                if last_val_metrics["val_loss"] < best_val_loss:
-                    best_val_loss = last_val_metrics["val_loss"]
+                sel_val = float(last_val_metrics.get(cfg.select_metric, last_val_metrics["val_loss"]))
+                if sel_val < best_val_loss:
+                    best_val_loss = sel_val
                     best_path = save_training_checkpoint(
                         out_dir / "best.pt",
                         model=model,
@@ -1331,7 +1755,7 @@ def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
         "steps": global_step,
         "epochs": epoch,
         "n_params": param_count,
-        "train_rows": len(train_ds),
+        "train_rows": train_rows,
         "initial_loss": history[0]["loss"] if history else None,
         "final_loss": history[-1]["loss"] if history else None,
         "best_val_loss": best_val_loss if math.isfinite(best_val_loss) else None,
@@ -1375,8 +1799,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--think-loss-weight", type=float, default=0.15)
     parser.add_argument("--think-teacher-weight", type=float, default=0.5)
     parser.add_argument("--ema-decay", type=float, default=0.999)
+    parser.add_argument("--ema-no-warmup", action="store_true")
+    parser.add_argument("--freeze-resign-head", action="store_true")
+    parser.add_argument("--select-metric", choices=("val_loss", "val_move_ce"), default="val_loss")
     parser.add_argument("--bf16", action="store_true")
     parser.add_argument("--fp16", action="store_true")
+    parser.add_argument("--fp8", action="store_true")
     parser.add_argument("--num-workers", type=int, default=0)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--device", default="auto")
@@ -1387,6 +1815,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--resume", default=None)
     parser.add_argument("--resume-weights-only", action="store_true")
     parser.add_argument("--compile", action="store_true")
+    parser.add_argument(
+        "--compile-mode",
+        choices=("default", "reduce-overhead", "max-autotune", "max-autotune-no-cudagraphs"),
+        default="default",
+    )
+    parser.add_argument("--contiguous-ram", action="store_true")
     parser.add_argument("--train-cache", nargs="+", default=None)
     parser.add_argument("--val-cache", default=None)
     parser.add_argument("--hf-repo", default=None)
@@ -1397,6 +1831,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--n-loops", type=int, default=None)
     parser.add_argument("--d-ff", type=int, default=None)
     parser.add_argument("--policy-head-dim", type=int, default=None)
+    parser.add_argument("--dropout", type=float, default=None)
     parser.add_argument("--min-muon-dim", type=int, default=64)
     return parser
 
@@ -1434,8 +1869,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         think_loss_weight=args.think_loss_weight,
         think_teacher_weight=args.think_teacher_weight,
         ema_decay=args.ema_decay,
+        ema_no_warmup=args.ema_no_warmup,
+        freeze_resign_head=args.freeze_resign_head,
+        select_metric=args.select_metric,
         bf16=args.bf16,
         fp16=args.fp16,
+        fp8=args.fp8,
         num_workers=args.num_workers,
         seed=args.seed,
         device=args.device,
@@ -1446,6 +1885,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         resume=args.resume,
         resume_weights_only=args.resume_weights_only,
         compile_model=args.compile,
+        compile_mode=args.compile_mode,
+        contiguous_ram=args.contiguous_ram,
         train_cache=train_cache,
         val_cache=args.val_cache,
         hf_repo=args.hf_repo,
@@ -1456,6 +1897,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         n_loops=args.n_loops,
         d_ff=args.d_ff,
         policy_head_dim=args.policy_head_dim,
+        dropout=args.dropout,
         min_muon_dim=args.min_muon_dim,
     )
     summary = train_sys1(cfg)
