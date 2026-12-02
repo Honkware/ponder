@@ -1,0 +1,35 @@
+# Example Ponder Lichess Bot configuration.
+# Supports running 1 adaptive flagship bot OR multiple fixed-Elo bots on one shared ONNX session.
+
+[engine]
+repo = "Honkware/ponder-51m"
+model = "ponder_51m_int8.onnx"
+sys2 = "ponder_51m_sys2_l128_3l.onnx"
+stockfish = "/usr/local/bin/stockfish"
+horizons = "1,1,1,0"
+threads = 2
+
+# Flagship adaptive bot: matches each challenger's rating (with optional !elo <rating> chat override)
+[[bots]]
+token_env = "LICHESS_BOT_TOKEN"
+mode = "adaptive"          # "adaptive" | "adaptive_casual" | "fixed"
+min_elo = 1000
+max_elo = 2600
+allow_rated = true
+allow_casual = true
+allow_speeds = ["bullet", "blitz", "rapid", "classical"]
+accept_bots = true
+max_concurrent_games = 4
+simulate_think_time = true
+allow_resign = true
+resign_threshold = 0.70
+
+# Optional: uncomment to host additional fixed-Elo bots on the exact same 49 MiB ONNX session
+# [[bots]]
+# token_env = "LICHESS_BOT_TOKEN_1800"
+# mode = "fixed"
+# target_elo = 1800
+# allow_rated = true
+# allow_casual = true
+# max_concurrent_games = 4
+# simulate_think_time = true

@@ -94,6 +94,8 @@ cargo test -q
 | `ponder/models/coaching.py` | Structured human-value coaching API (Bellman interventions, horizon-trap analysis, clock fragility, player profiles). |
 | `ponder/train/` | Dual-teacher distillation (`distill_allie.py`, `distill_temporal.py`), batched NorMuon + AdamW System-1 trainer (`train_sys1.py`), and System-2 annotator/trainer (`annotate_sys2.py`, `train_sys2.py`). |
 | `ponder/export/` | Pure-ONNX inference (`onnx_runtime.py`: `OnnxSys1Adapter`, `OnnxSys2Reranker`) and 5-precision quantization/export (`onnx_quant.py`: `FP32 / FP16 / INT8 / FP8 / MatMulNBits W4A16`). |
+| `ponder/uci.py` & `ponder/bot/` | Pure-ONNX UCI engine (`ponder-uci` for En Croissant / CuteChess / Nibbler) and native Lichess Bot API runner (`ponder-lichess-bot`, adaptive & fixed-Elo multi-account support). |
+| `deploy/` | Multi-arch `Dockerfile` (x86 + ARM64), `systemd` service unit, `bots.example.toml`, and GCP / Oracle / HF Spaces hosting guide (`deploy/README.md`). |
 
 ## Detailed Phase Reports
 

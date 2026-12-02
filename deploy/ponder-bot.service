@@ -1,0 +1,17 @@
+[Unit]
+Description=Ponder Lichess Bot (ONNX Runtime CPU + Stockfish 19)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/ponder
+EnvironmentFile=/opt/ponder/.env
+ExecStart=/opt/ponder/.venv/bin/ponder-lichess-bot --config /opt/ponder/bots.toml --health-port 7860
+Restart=always
+RestartSec=5
+MemoryMax=900M
+
+[Install]
+WantedBy=multi-user.target

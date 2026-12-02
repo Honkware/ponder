@@ -35,6 +35,10 @@ gpu = [
     "transformers>=4.46",
 ]
 
+[project.scripts]
+ponder-uci = "ponder.uci:main"
+ponder-lichess-bot = "ponder.bot.lichess_bot:main"
+
 [tool.setuptools.packages.find]
 include = ["ponder*"]
 
