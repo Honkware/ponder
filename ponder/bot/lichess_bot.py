@@ -85,8 +85,10 @@ class BotAccountConfig:
     auto_challenge_cooldown_s: float = 1800.0
     auto_challenge_elo_window: int = 500
     auto_challenge_tcs: tuple[tuple[str, int, int], ...] = (
+        ("bullet", 120, 1),
         ("blitz", 180, 0),
         ("blitz", 180, 2),
+        ("bullet", 60, 1),
         ("blitz", 300, 0),
         ("blitz", 300, 3),
         ("rapid", 600, 0),
