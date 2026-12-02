@@ -1,20 +1,30 @@
 from __future__ import annotations
 
-from ponder.models.sys1.arch import (
-    ArmName,
-    BoardSelfAttention,
-    BoardStem,
-    FactorizedPolicyHead,
-    GABBlock,
-    HistoryCrossAttention,
-    HistoryEncoder,
-    PonderSys1Model,
-    RMSNorm,
-    SwiGLUFFN,
-    Sys1Config,
-    Sys1Output,
-    TemporalStem,
-)
+from typing import Any
+
+_ARCH_EXPORTS = {
+    "ArmName",
+    "BoardSelfAttention",
+    "BoardStem",
+    "FactorizedPolicyHead",
+    "GABBlock",
+    "HistoryCrossAttention",
+    "HistoryEncoder",
+    "PonderSys1Model",
+    "RMSNorm",
+    "SwiGLUFFN",
+    "Sys1Config",
+    "Sys1Output",
+    "TemporalStem",
+}
+
+
+def __getattr__(name: str) -> Any:
+    if name in _ARCH_EXPORTS:
+        from ponder.models.sys1 import arch
+
+        return getattr(arch, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 from ponder.models.sys1.encoding import (
     CANONICAL_MOVES,
     HISTORY_FEAT_DIM,

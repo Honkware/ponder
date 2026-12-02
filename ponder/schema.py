@@ -233,6 +233,67 @@ class EvalPosition:
         if self.think_prefix and len(self.think_prefix) != len(self.moves_prefix):
             raise ValueError("think_prefix length must match moves_prefix length")
 
+    @classmethod
+    def from_fen(
+        cls,
+        fen: str | None = None,
+        *,
+        moves_prefix: tuple[str, ...] | list[str] = (),
+        clocks_prefix: tuple[float, ...] | list[float] = (),
+        think_prefix: tuple[float, ...] | list[float] = (),
+        self_elo: int = 1500,
+        opp_elo: int | None = None,
+        tc_base: int = 600,
+        tc_inc: int = 0,
+        self_clock_before: float | None = None,
+        opp_clock_before: float | None = None,
+        ply: int | None = None,
+        game_id: str = "live",
+        month: str = "2026-09",
+    ) -> "EvalPosition":
+        """Construct an EvalPosition for live inference from a FEN and/or UCI move history."""
+        moves = tuple(str(m) for m in moves_prefix)
+        if fen is None:
+            board = chess.Board()
+            for uci in moves:
+                board.push_uci(uci)
+            resolved_fen = board.fen()
+        else:
+            board = chess.Board(fen)
+            resolved_fen = board.fen()
+
+        resolved_ply = int(ply) if ply is not None else (
+            len(moves) if moves else max(0, (board.fullmove_number - 1) * 2 + (0 if board.turn == chess.WHITE else 1))
+        )
+        opp_rating = int(self_elo) if opp_elo is None else int(opp_elo)
+        self_clk = float(tc_base) if self_clock_before is None else float(self_clock_before)
+        opp_clk = float(tc_base) if opp_clock_before is None else float(opp_clock_before)
+
+        return cls(
+            game_id=game_id,
+            month=month,
+            ply=resolved_ply,
+            fen=resolved_fen,
+            moves_prefix=moves,
+            clocks_prefix=tuple(float(c) for c in clocks_prefix),
+            think_prefix=tuple(float(t) for t in think_prefix),
+            target_move="",
+            target_think_s=None,
+            target_resign=False,
+            mover_outcome=0,
+            self_elo=int(self_elo),
+            opp_elo=opp_rating,
+            tc_base=int(tc_base),
+            tc_inc=int(tc_inc),
+            self_clock_before=self_clk,
+            opp_clock_before=opp_clk,
+            speed=speed_bucket(int(tc_base), int(tc_inc)),
+            clock_band=clock_bucket(self_clk, int(tc_base)),
+            think_band=None,
+            under_30s=bool(self_clk < 30.0),
+            phase=game_phase(board, resolved_ply),
+        )
+
     def to_dict(self) -> dict:
         return {
             "game_id": self.game_id,

@@ -1,14 +1,14 @@
-# Phase 3 Results: Ponder-1-24M Scaling and Ponder-1 System-2 Attachment (Gate 3)
+# Phase 3 Results: `Ponder-24M` & `Ponder-51M` Scaling and System-2 Attachment (Gate 3)
 
 All Phase 3 training, dual-teacher distillation, multi-horizon Stockfish 19 ladder annotation, and convex HPD calibration used strictly pre-cutoff rated Lichess games (`<= 2026-08`, BOT/TOS-filtered for accounts `>= 2400`). All evaluations in this report were run strictly out-of-sample on the frozen Phase 1 post-cutoff benchmark (`2026-09` and `2026-10`, `> 2026-08`).
 
 ## 1. Architecture and Dual-Teacher Corpus
 
-- **System-1 (`Ponder-1-24M`):** `24.23M`-parameter clean-room looped Global-Attention-Board Transformer (`looped_gab`, `d_model=576`, `4` unique layers x `3` loops = `12` effective layers, `9` attention heads, RoPE + relative 2D board bias, gated residual, continuous FiLM clock/Elo/think-history conditioning, factorized policy head + WDL, resignation, and continuous think-time heads). Trained with Muon + AdamW, cosine LR decay, EMA (`0.999`), and `bf16` + `torch.compile`.
+- **System-1 (`Ponder-24M`, originally logged as `Ponder-1-24M`):** `24.23M`-parameter clean-room looped Global-Attention-Board Transformer (`looped_gab`, `d_model=576`, `4` unique layers x `3` loops = `12` effective layers, `9` attention heads, QK-RMSNorm + learned 68x68 attention bias, per-loop gated residual, 4 temporal prefix tokens + 20-ply history cross-attention, factorized policy head + WDL, resignation, and continuous think-time heads). Trained with Muon + AdamW, cosine LR decay, EMA (`0.999`), and `bf16` + `torch.compile`.
 - **Pre-Cutoff Corpus (`73` unique `.pt` caches = `12,421,749` unique positions, `100%` dense top-16 soft-logit + WDL + think-time teacher-supervised):**
   - `35` dual-teacher super-ensemble shards (`ens_shard_000..034.pt`, `~4.15M` rows = `33.5%`): `0.55 Allie 2.1 (9.2B) + 0.45 Temporal-79M` across `70,000` BOT/TOS-verified full games (`2026-04`, `2026-06`, `2026-07`, `2026-08`).
   - `38` stratified `Temporal-79M` shards (`t79_*.pt`, `~8.25M` rows = `66.5%`): `2023-02` through `2026-05` with `10%` stratified terminal resignations.
-- **System-2 (`Ponder-Sys2` + `HpdInfoProjector` -> `Ponder-1`):** Compact `107,590`-parameter permutation-invariant Set-Transformer (`d_model=64`, `n_heads=4`, `n_layers=2`, `d_ff=192`, `505 KB` FP32 ONNX) retrained directly on `Ponder-1-24M` priors over `42,942` pre-cutoff positions with 4-horizon Stockfish 19 ladders (`160 / 1.6k / 16k / 60k` nodes), paired with a 10-parameter convex `HpdInfoProjector` fitted on `5,956` strictly held-out pre-cutoff calibration rows.
+- **System-2 (`Ponder-Sys2` + `HpdInfoProjector`):** Compact `107,590`-parameter permutation-invariant FiLM-conditioned Set-Transformer (`d_model=64`, `n_heads=4`, `n_layers=2`, `d_ff=192`, `505 KB` FP32 ONNX) retrained directly on `Ponder-24M` priors over `42,942` pre-cutoff positions with 4-horizon Stockfish 19 ladders (`160 / 1.6k / 16k / 60k` nodes), paired with a 10-parameter convex `HpdInfoProjector` fitted on `5,956` strictly held-out pre-cutoff calibration rows.
 
 ---
 
@@ -93,30 +93,30 @@ Attaching the `505 KB` `Ponder-Sys2` + `HpdInfoProjector` layer doubles live gau
 
 ---
 
-## 5. Option 2: `Ponder-Sys2` v2 Scaling (`217k` Out-of-Sample Rows, 3-Architecture Sweep)
+## 5. `Ponder-Sys2` v2 Scaling (`217k` Out-of-Sample Rows, 3-Architecture Sweep)
 
 To test whether scaling System-2 data and capacity eliminates the `-0.31 pp` `cal4k` Top-1 dip seen in v1 (`42.9k` rows, `107k` params), we built a strictly pre-cutoff (`<= 2026-08`) BOT/TOS-verified dataset of `217,144` positions across `2026-03`, `2026-05`, `2026-06`, and `2026-08` with all `69,173` System-1 training `game_id`s excluded (`199,784` train / `17,360` HPD calibration split; `9,421` elite `2600+` rows; `64,767` deep `>7s` thinks), annotated with 4-horizon Stockfish 19 ladders (`160 / 1.6k / 16k / 60k` nodes).
 
-All three v2 architectures stay under the `30.0 MB` browser bundle ceiling (`23.88 MB` Sys1 INT8 ONNX + Sys2 ONNX + `1.20 MB` SF19 WASM). Detailed JSON summaries and Stockfish 19 MultiPV forensics are archived in `results/phase3/sys2_v2/`.
+All three v2 architectures stay under the `30.0 MiB` browser bundle ceiling (`23.88 MiB` Sys1 INT8 ONNX + Sys2 ONNX + `1.20 MiB` SF19 WASM). Detailed JSON summaries and Stockfish 19 MultiPV forensics are archived in `results/phase3/sys2_v2/`.
 
 | variant | params | Sys2 ONNX | total bundle | pre-cutoff val NLL / Top-1 | `cal4k` (`60k` raw) | `elite2600` (`60k` raw / HPD) | `cal4k` raw Class L1 / Sev MAE | live SF19 gauntlet (`1800`, 24g) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `Ponder-1-24M` (Sys1 only) | - | - | 25.08 MB | - | 57.03% / 1.3411 | 61.63% / 1.1532 | 3.00 pp / 4.7 cp | 1380 (4.5/24, 5 flags) |
-| `Sys2` v1 (`64/2L`, 43k, +HPD) | 107k | 0.49 MB | 25.57 MB | - | 56.72% / 1.3378 | 62.02% / 1.1450 (1.1489 HPD) | 2.17 raw / 1.05 HPD | 1642 (9.0/24; 1749 rapid, 0 flags) |
-| `Sys2` v2 `m96_3l` (`delta_l2=5e-4`) | 328k | 1.37 MB | 26.45 MB | 1.3010 / 56.45% | 57.00% / 1.3386 | **62.10% / 1.1408 (62.26% / 1.1391)** | 1.68 pp / 4.2 cp | 1309 (3.5/24, `16k` raw) |
-| `Sys2` v2 `l128_3l` (`delta_l2=5e-4`) | 577k | 2.32 MB | 27.39 MB | 1.3010 / 56.51% | **57.05% / 1.3380** (57.13% bal HPD) | 61.71% / 1.1430 (62.10% @ `16k`) | 1.54 pp / 4.0 cp | **1588 (8.0/24; 1696 rapid, 0 flags)** |
-| `Sys2` v2 `l128_4l_reg` (`delta_l2=1.5e-3`) | 743k | 2.98 MB | 28.06 MB | **1.3009** / 56.49% | 56.95% / **1.3377** | 61.08% / 1.1465 (61.47% / 1.1437) | **1.35 pp / 3.8 cp** | 1269 PyT / 1474 ONNX INT8 (6.0/24) |
+| `Ponder-24M` (Sys1 only) | - | - | 25.08 MiB | - | 57.03% / 1.3411 | 61.63% / 1.1532 | 3.00 pp / 4.7 cp | 1380 (4.5/24, 5 flags) |
+| `Sys2` v1 (`64/2L`, 43k, +HPD) | 107k | 0.49 MiB | 25.57 MiB | - | 56.72% / 1.3378 | 62.02% / 1.1450 (1.1489 HPD) | 2.17 raw / 1.05 HPD | 1642 (9.0/24; 1749 rapid, 0 flags) |
+| `Sys2` v2 `m96_3l` (`delta_l2=5e-4`) | 328k | 1.37 MiB | 26.45 MiB | 1.3010 / 56.45% | 57.00% / 1.3386 | **62.10% / 1.1408 (62.26% / 1.1391)** | 1.68 pp / 4.2 cp | 1309 (3.5/24, `16k` raw) |
+| `Sys2` v2 `l128_3l` (`delta_l2=5e-4`) | 577k | 2.32 MiB | 27.39 MiB | 1.3010 / 56.51% | **57.05% / 1.3380** (57.13% bal HPD) | 61.71% / 1.1430 (62.10% @ `16k`) | 1.54 pp / 4.0 cp | **1588 (8.0/24; 1696 rapid, 0 flags)** |
+| `Sys2` v2 `l128_4l_reg` (`delta_l2=1.5e-3`) | 743k | 2.98 MiB | 28.06 MiB | **1.3009** / 56.49% | 56.95% / **1.3377** | 61.08% / 1.1465 (61.47% / 1.1437) | **1.35 pp / 3.8 cp** | 1269 PyT / 1474 ONNX INT8 (6.0/24) |
 
 Key takeaways from the v1 vs v2 comparison:
 
-- Scaling System-2 to `217k` strictly out-of-sample rows completely closes the `cal4k` Top-1 dip: `l128_3l` reaches `57.05% / 1.3380` raw (`57.13%` with speed-balanced HPD, `46.99%` on `>7s` deep thinks), beating standalone `Ponder-1-24M` (`57.03% / 1.3411`) on both Top-1 and NLL simultaneously.
+- Scaling System-2 to `217k` strictly out-of-sample rows completely closes the `cal4k` Top-1 dip: `l128_3l` reaches `57.05% / 1.3380` raw (`57.13%` with speed-balanced HPD, `46.99%` on `>7s` deep thinks), beating standalone `Ponder-24M` (`57.03% / 1.3411`) on both Top-1 and NLL simultaneously.
 - Elite deep-think accuracy reaches a new high under `m96_3l`: `62.10% / 1.1408` raw (`63.41%` on `elite2600 >7s`) and `62.26% / 1.1391` (`+0.63 pp`, `-0.0141` NLL over standalone System-1) with HPD, while `l128_4l_reg` hits the tightest raw (pre-HPD) error shape (`1.35 pp` 6-class L1, `3.8 cp` severity MAE).
-- Raw `l128_3l` (`16k`, no HPD) delivers `8.0/24` (`1588` overall, `1696` rapid with `0/12` flags, `+208` Elo over standalone System-1), while v1 (`0.49 MB` + `ponder_1_hpd.json`) remains the leader on post-HPD calibration (`0.11 pp` mHPD-80, `1.05 pp` Class L1, `11.43%` blunder rate) and peak live gauntlet score (`9.0/24`, `1749` rapid) because `sys2_v2_hpd_cal`'s 4-month average Top-1 (`55.1%`, matching `eval35k`) sits below `cal4k`'s easier rapid sample (`57.0%`).
-- Because each variant leads a distinct axis under the `30 MB` budget, `ponder_1_sys2.onnx` (v1, `0.49 MB`) stays the default compact human-fidelity release in `Honkware/ponder-24m`, with `ponder_1_sys2_v2_l128_3l.onnx` (`2.32 MB`), `ponder_1_sys2_v2_m96_3l.onnx` (`1.37 MB`), and `ponder_1_sys2_v2.onnx` (`2.98 MB`) published alongside it as drop-in upgrades.
+- Raw `l128_3l` (`16k`, no HPD) delivers `8.0/24` (`1588` overall, `1696` rapid with `0/12` flags, `+208` Elo over standalone System-1), while v1 (`0.49 MiB` + `ponder_1_hpd.json`) remains the leader on post-HPD calibration (`0.11 pp` mHPD-80, `1.05 pp` Class L1, `11.43%` blunder rate) and peak live gauntlet score (`9.0/24`, `1749` rapid) because `sys2_v2_hpd_cal`'s 4-month average Top-1 (`55.1%`, matching `eval35k`) sits below `cal4k`'s easier rapid sample (`57.0%`).
+- Because each variant leads a distinct axis under the `30 MiB` budget, `ponder_1_sys2.onnx` (v1, `0.49 MiB`) stays the default compact human-fidelity release in `Honkware/ponder-24m`, with `ponder_1_sys2_v2_l128_3l.onnx` (`2.32 MiB`), `ponder_1_sys2_v2_m96_3l.onnx` (`1.37 MiB`), and `ponder_1_sys2_v2.onnx` (`2.98 MiB`) published alongside it as drop-in upgrades.
 
 ---
 
-## 7. `Ponder-51M` Scaling & System-2 v2 (`Honkware/ponder-51m`)
+## 6. `Ponder-51M` Scaling & System-2 v2 (`Honkware/ponder-51m`)
 
 To test larger looped-transformer scaling under the same `<30 MiB` browser budget ceiling, we trained **`Ponder-51M`** (`50,922,247` params: `looped_gab`, `d_model=768`, `n_heads=12`, `n_layers=5`, `n_loops=3` = `15` effective layers, `d_ff=2048`, `policy_head_dim=192`) on RTX PRO 6000 Blackwell (`sm_120`, `3.54 step/s` / `371 TFLOPS` sustained BF16 with batched NorMuon, BF16-I/O RMSNorm, cached cross-attention K/V, and contiguous RAM streaming).
 
@@ -138,9 +138,10 @@ Both `compact` (`64/2L`, `124k` params, `0.56 MiB` ONNX for the `<30 MiB` browse
 
 | model | `cal4k` Top-1 / NLL (`WDL AUC`, `Think MAE`) | `elite2600` Top-1 / NLL | `eval35k` Top-1 / NLL (`Think MAE`, `Resign F1`) | `cal4k` SF19 Class L1 / Sev MAE / Blunder % |
 |---|---:|---:|---:|---:|
-| `Temporal-79M` | 57.54% / 1.3203 (`0.840`, `7.45s`) | 62.20% / 1.1489 | 56.57% / 1.3280 (`6.36s`, `0.734`) | 3.10 pp / 5.7 cp / 12.69% |
+| `Temporal-79M` | 57.54% / 1.3203 (`0.839`, `7.45s`) | 62.18% / 1.1091 | 56.57% / 1.3280 (`6.36s`, `0.734`) | 3.10 pp / 4.5 cp / 12.35% |
 | `Ponder-51M` (Sys1) | 57.31% / 1.3284 (`0.8391`, `7.48s`) | 62.57% / 1.1322 | 56.35% / 1.3425 (`6.37s`, `0.7358`) | 3.04 pp / 4.2 cp / 12.31% |
 | `Ponder-51M + Sys2 compact (60k)` | 57.31% / 1.3254 (`0.8401`, `6.86s`) | 62.88% / 1.1212 | 56.34% / 1.3407 (`5.95s`, `0.7358`) | - |
 | **`Ponder-51M + Sys2 l128_3l (60k)`** | **57.10% / 1.3252 (`0.8403`, `6.85s`)** | **63.04% / 1.1206** | **56.30% / 1.3406 (`5.94s`, `0.7358`)** | **1.64 pp / 3.7 cp / 11.72%** (human `11.28%`) |
+
 
 

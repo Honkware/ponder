@@ -2,14 +2,12 @@
 
 All Phase 2 training, multi-horizon Stockfish 19 annotation, and convex HPD calibration used strictly pre-cutoff rated Lichess games (`2026-07` and `2026-08`, `<= 2026-08`, BOT/TOS-filtered `>= 2400`: `992` flagged games removed, `48,898` verified positions). All evaluations were run strictly out-of-sample on the frozen Phase 1 post-cutoff benchmark (`2026-09` and `2026-10`, `> 2026-08`).
 
-Total Colab GPU budget used for all of Phase 2 (`60,052` positions x 4 Stockfish 19 horizons, training, ONNX export, and 72 live Stockfish 19 gauntlet games): **2.45 CU** (cap: 200 CU). Cumulative Phase 1 + Phase 2 spend: **6.20 CU** (`2,689.31` CU remaining).
-
 ---
 
 ## 1. Compact Browser-Ready System-2 Architecture & ONNX Parity
 
 - Model: clean-room permutation-invariant zero-init Set-Transformer (`PonderSys2Reranker`, `d_model=64`, `n_heads=4`, `n_layers=2`, `d_ff=192`, `107,590` parameters).
-- ONNX export: `runs/phase2/ponder_sys2_compact.onnx` = `505.2 KB` FP32 (~`130 KB` INT8), verified exact PyTorch <-> ONNXRuntime parity (`max_abs_diff = 2.38e-07`), peak inference VRAM `8.6 MB`.
+- ONNX export: `ponder_1_sys2.onnx` = `505.2 KB` FP32 (~`130 KB` INT8), verified exact PyTorch <-> ONNXRuntime parity (`max_abs_diff = 2.38e-07`), peak inference VRAM `8.6 MB`.
 - Single-pass multi-horizon Stockfish 19 ladder: `searchmoves=top_16, multipv=16` streaming snapshots at `(160, 1600, 16000, 60000)` total nodes (~`10 / 100 / 1k / 4k` per candidate, depths ~`1 / 3 / 6 / 9-10`), `100%` candidate coverage at `47.6 pos/s` on 12 CPU cores.
 - Convex 10-parameter HPD-Preserving Information Projection (`HpdInfoProjector`): fitted via L-BFGS-B on `5,889` strictly held-out pre-cutoff calibration samples (`<= 2026-08`).
 

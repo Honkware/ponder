@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import chess
 import numpy as np
-import torch
 
 from ponder.eval.adapters.base import BaseAdapter, normalize_legal_probs
+from ponder.export.onnx_runtime import OnnxSys2Reranker, bounded_think_time_scalar
 from ponder.models.sys2.features import (
     HORIZONS,
     MAX_CANDIDATES,
@@ -15,8 +16,10 @@ from ponder.models.sys2.features import (
     extract_candidate_features,
 )
 from ponder.models.sys2.hpd_proj import HpdInfoProjector, build_hpd_features
-from ponder.models.sys2.reranker import PonderSys2Reranker, bounded_think_time
 from ponder.schema import EvalPosition, Prediction, coarse_speed
+
+if TYPE_CHECKING:
+    from ponder.models.sys2.reranker import PonderSys2Reranker
 
 
 def hpd_elo_band(elo: int) -> str:
@@ -32,12 +35,12 @@ def hpd_elo_band(elo: int) -> str:
 
 
 class Sys2RerankedAdapter(BaseAdapter):
-    """Wraps any frozen System-1 BaseAdapter with PonderSys2Reranker, optional MultiHorizonStockfish, and optional HpdInfoProjector."""
+    """Wraps any System-1 BaseAdapter with PonderSys2Reranker or OnnxSys2Reranker, optional MultiHorizonStockfish, and optional HpdInfoProjector."""
 
     def __init__(
         self,
         base_adapter: BaseAdapter,
-        reranker: PonderSys2Reranker,
+        reranker: PonderSys2Reranker | OnnxSys2Reranker,
         *,
         stockfish_path: str | Path | None = None,
         horizons: tuple[int, ...] = HORIZONS,
@@ -49,7 +52,8 @@ class Sys2RerankedAdapter(BaseAdapter):
         name: str | None = None,
     ) -> None:
         self.base_adapter = base_adapter
-        self.reranker = reranker.to(device).eval()
+        self._is_onnx_reranker = isinstance(reranker, OnnxSys2Reranker)
+        self.reranker: Any = reranker if self._is_onnx_reranker else reranker.to(device).eval()
         self.device = device
         self.horizons = tuple(horizons)
         self.keep_horizons = tuple(bool(x) for x in keep_horizons)
@@ -110,35 +114,51 @@ class Sys2RerankedAdapter(BaseAdapter):
 
         ex = extract_candidate_features(pos, base_pred, sf_horizon_evals=sf_res, horizons=self.horizons)
         cand_feats, ctx_feats = apply_horizon_mask(ex.cand_feats, ex.ctx_feats, self.keep_horizons)
+        prior_wdl_arr = (
+            np.asarray(base_pred.wdl, dtype=np.float32)
+            if base_pred.wdl is not None
+            else np.array([0.33, 0.34, 0.33], dtype=np.float32)
+        )
 
-        with torch.no_grad():
-            cf_t = torch.from_numpy(cand_feats[None, :, :]).to(self.device)
-            cm_t = torch.from_numpy(ex.cand_mask[None, :]).to(self.device)
-            pr_t = torch.from_numpy(ex.prior_probs[None, :].astype(np.float32)).to(self.device)
-            ctx_t = torch.from_numpy(ctx_feats[None, :]).to(self.device)
-            sty_t = (
-                None
-                if self.style_vec is None
-                else torch.from_numpy(self.style_vec[None, :]).to(self.device)
+        if self._is_onnx_reranker:
+            out = self.reranker.run_numpy(
+                cand_feats[None, :, :],
+                ex.cand_mask[None, :],
+                ex.prior_probs[None, :].astype(np.float32),
+                ctx_feats[None, :],
+                style_vec=None if self.style_vec is None else self.style_vec[None, :],
+                prior_wdl=prior_wdl_arr[None, :],
             )
-            prior_wdl_arr = (
-                np.asarray(base_pred.wdl, dtype=np.float32)
-                if base_pred.wdl is not None
-                else np.array([0.33, 0.34, 0.33], dtype=np.float32)
-            )
-            pwdl_t = torch.from_numpy(prior_wdl_arr[None, :]).to(self.device)
-            out = self.reranker(
-                cf_t,
-                cm_t,
-                pr_t,
-                ctx_t,
-                style_vec=sty_t,
-                prior_wdl=pwdl_t,
-            )
-            probs_k = out.probs[0].cpu().numpy()
-            wdl_arr = out.wdl_probs[0].cpu().numpy()
-            log_scale = float(out.log_scale[0].item())
-            budget_logit = float(out.budget_frac_logit[0].item())
+            probs_k = out.probs[0]
+            wdl_arr = out.wdl_probs[0]
+            log_scale = float(out.log_scale[0])
+            budget_logit = float(out.budget_frac_logit[0])
+        else:
+            import torch
+
+            with torch.no_grad():
+                cf_t = torch.from_numpy(cand_feats[None, :, :]).to(self.device)
+                cm_t = torch.from_numpy(ex.cand_mask[None, :]).to(self.device)
+                pr_t = torch.from_numpy(ex.prior_probs[None, :].astype(np.float32)).to(self.device)
+                ctx_t = torch.from_numpy(ctx_feats[None, :]).to(self.device)
+                sty_t = (
+                    None
+                    if self.style_vec is None
+                    else torch.from_numpy(self.style_vec[None, :]).to(self.device)
+                )
+                pwdl_t = torch.from_numpy(prior_wdl_arr[None, :]).to(self.device)
+                out = self.reranker(
+                    cf_t,
+                    cm_t,
+                    pr_t,
+                    ctx_t,
+                    style_vec=sty_t,
+                    prior_wdl=pwdl_t,
+                )
+                probs_k = out.probs[0].cpu().numpy()
+                wdl_arr = out.wdl_probs[0].cpu().numpy()
+                log_scale = float(out.log_scale[0].item())
+                budget_logit = float(out.budget_frac_logit[0].item())
 
         n_valid = int(ex.cand_mask.sum())
         valid_moves = list(ex.candidate_moves[:n_valid])
@@ -187,7 +207,7 @@ class Sys2RerankedAdapter(BaseAdapter):
         think_out = base_pred.think_s
         if think_out is not None and pos.self_clock_before is not None:
             think_out = float(
-                bounded_think_time(
+                bounded_think_time_scalar(
                     float(think_out),
                     log_scale,
                     budget_logit,
