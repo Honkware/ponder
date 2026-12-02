@@ -457,8 +457,57 @@ def _compress_onnx_weights_int4(
     return dst_path
 
 
+def _export_w4a16_matmul_nbits(
+    src_fp32_path: Path,
+    dst_path: Path,
+    *,
+    group_size: int = 64,
+    accuracy_level: int = 4,
+) -> Path:
+    """Export fused com.microsoft::MatMulNBits mixed W4 (blocks) + INT8 (stems/heads) ONNX."""
+    import onnx
+    from onnxruntime.quantization.matmul_nbits_quantizer import (
+        DefaultWeightOnlyQuantConfig,
+        MatMulNBitsQuantizer,
+    )
+
+    model = onnx.load(str(src_fp32_path))
+    # Keep sensitive stems and output heads out of 4-bit; quantize only looped GAB block MatMuls.
+    nodes_to_exclude: list[str] = []
+    for node in model.graph.node:
+        if node.op_type in ("MatMul", "Gemm"):
+            joined = " ".join([node.name, *node.input, *node.output])
+            if "blocks." not in joined and "blocks/" not in joined and "/blocks/" not in joined:
+                if node.name:
+                    nodes_to_exclude.append(node.name)
+
+    q_cfg = DefaultWeightOnlyQuantConfig(
+        block_size=int(group_size),
+        is_symmetric=False,
+        accuracy_level=int(accuracy_level),
+        bits=4,
+        nodes_to_exclude=nodes_to_exclude if nodes_to_exclude else None,
+    )
+    quant = MatMulNBitsQuantizer(model, algo_config=q_cfg)
+    quant.process()
+    tmp_nbits = dst_path.with_suffix(".tmp_nbits.onnx")
+    quant.model.save_model_to_file(str(tmp_nbits), use_external_data_format=False)
+    try:
+        # Compress remaining FP32 stem/head initializers to per-channel INT8 for <30 MB total bundle.
+        _compress_onnx_weights_int8(tmp_nbits, dst_path, min_elems=1024)
+    finally:
+        if tmp_nbits.exists():
+            tmp_nbits.unlink()
+    return dst_path
+
+
 def _export_w4a16_onnx(src_fp32_path: Path, model: PonderSys1Model, dst_path: Path, group_size: int = 64) -> tuple[Path, float]:
-    """Export true packed 4-bit blockwise INT4 ONNX; fall back to weight-quantized FP16 if unavailable."""
+    """Export bare-metal MatMulNBits mixed W4/INT8 ONNX; fall back to blockwise INT4 or FP16."""
+    try:
+        _export_w4a16_matmul_nbits(src_fp32_path, dst_path, group_size=group_size)
+        return dst_path, dst_path.stat().st_size / (1024.0 * 1024.0)
+    except Exception:
+        pass
     try:
         _compress_onnx_weights_int4(src_fp32_path, dst_path, group_size=group_size)
         return dst_path, dst_path.stat().st_size / (1024.0 * 1024.0)
@@ -547,6 +596,7 @@ class OnnxSys1Adapter(BaseAdapter):
         batch_size: int = 128,
         name: str | None = None,
     ) -> None:
+        import os
         import onnxruntime as ort
 
         self.onnx_path = Path(onnx_path)
@@ -560,6 +610,14 @@ class OnnxSys1Adapter(BaseAdapter):
             self.name = name
         opts = ort.SessionOptions()
         opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        opts.inter_op_num_threads = 1
+        opts.intra_op_num_threads = max(1, (os.cpu_count() or 4) // 2)
+        try:
+            opts.add_session_config_entry("session.set_denormal_as_zero", "1")
+            opts.add_session_config_entry("session.intra_op.allow_spinning", "1")
+        except Exception:
+            pass
         chosen = list(providers) if providers is not None else ["CPUExecutionProvider"]
         self.session = ort.InferenceSession(str(self.onnx_path), sess_options=opts, providers=chosen)
         self._input_names = [inp.name for inp in self.session.get_inputs()]

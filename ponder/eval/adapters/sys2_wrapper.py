@@ -56,6 +56,11 @@ class Sys2RerankedAdapter(BaseAdapter):
         self.hpd_projector = hpd_projector
         self.style_vec = None if style_vec is None else np.asarray(style_vec, dtype=np.float32)
         self.name = name or f"{base_adapter.name}_sys2"
+        self.blunder_reply_nodes = 0
+        self.fast_path_top1 = 0.92
+        self.dynamic_cand_cum_prob = 0.99
+        self.min_candidates = 4
+        self.max_live_candidates = min(12, MAX_CANDIDATES)
         self._sf: MultiHorizonStockfish | None = None
         if stockfish_path is not None and any(self.keep_horizons):
             active_horizons = tuple(
@@ -79,17 +84,28 @@ class Sys2RerankedAdapter(BaseAdapter):
         if pos.target_resign or not base_pred.move_probs:
             return base_pred
         board = chess.Board(pos.fen)
-        if not any(board.legal_moves):
+        legal_count = sum(1 for _ in board.legal_moves)
+        if legal_count == 0:
+            return base_pred
+
+        ordered = sorted(base_pred.move_probs.items(), key=lambda kv: (-kv[1], kv[0]))
+        if legal_count <= 2 or (ordered and ordered[0][1] >= self.fast_path_top1):
             return base_pred
 
         sf_res = None
         if self._sf is not None:
-            ordered = sorted(base_pred.move_probs.items(), key=lambda kv: (-kv[1], kv[0]))
-            top_moves = [m for m, _ in ordered[:MAX_CANDIDATES]]
+            top_moves: list[str] = []
+            cum = 0.0
+            for m, p in ordered[: self.max_live_candidates]:
+                top_moves.append(m)
+                cum += float(p)
+                if len(top_moves) >= self.min_candidates and cum >= self.dynamic_cand_cum_prob:
+                    break
             sf_res = self._sf.evaluate(
                 board,
                 top_moves,
                 classify_blunders=bool(self.hpd_projector is not None),
+                blunder_reply_nodes=self.blunder_reply_nodes,
             )
 
         ex = extract_candidate_features(pos, base_pred, sf_horizon_evals=sf_res, horizons=self.horizons)

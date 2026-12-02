@@ -174,6 +174,7 @@ def _objective_and_grad(
     w_hpd: float,
     alpha: float,
     hpd_tau: float,
+    prior_theta: np.ndarray | None = None,
 ) -> tuple[float, np.ndarray]:
     n = targets.shape[0]
     probs, log_z, _ = _softmax_packed(log_q_pad, phi_pad, valid, theta)
@@ -184,8 +185,9 @@ def _objective_and_grad(
     exp_phi = np.einsum("nk,nkd->nd", probs, phi_pad)
     grad = np.mean(exp_phi - phi_target, axis=0)
 
-    reg_loss = 0.5 * l2_reg * float(np.dot(theta, theta))
-    grad = grad + l2_reg * theta
+    diff = theta if prior_theta is None else (theta - prior_theta)
+    reg_loss = 0.5 * l2_reg * float(np.dot(diff, diff))
+    grad = grad + l2_reg * diff
 
     if w_hpd <= 0.0:
         return dual_loss + reg_loss, grad
@@ -369,6 +371,7 @@ class HpdInfoProjector:
         samples: Sequence[HpdSample],
         *,
         init_theta: np.ndarray | None = None,
+        prior_theta: np.ndarray | None = None,
     ) -> tuple[np.ndarray, HpdFitMetrics]:
         if not samples:
             raise ValueError("cannot fit HpdInfoProjector on empty samples")
@@ -401,6 +404,7 @@ class HpdInfoProjector:
                 w_hpd=0.0,
                 alpha=self.alpha,
                 hpd_tau=self.hpd_tau,
+                prior_theta=prior_theta,
             )
 
         # Stage 1: pure convex I-projection gives a unique global minimum with NLL(p) <= NLL(q).
@@ -429,6 +433,7 @@ class HpdInfoProjector:
                     w_hpd=self.w_hpd,
                     alpha=self.alpha,
                     hpd_tau=self.hpd_tau,
+                    prior_theta=prior_theta,
                 )
 
             res_hpd = minimize(
@@ -495,7 +500,11 @@ class HpdInfoProjector:
             cohort_samples = by_cohort[key]
             if len(cohort_samples) < self.min_cohort_samples:
                 continue
-            th, met = self.fit_theta(cohort_samples, init_theta=global_theta)
+            th, met = self.fit_theta(
+                cohort_samples,
+                init_theta=global_theta,
+                prior_theta=global_theta,
+            )
             self.cohort_thetas[key] = th
             label = f"{key[0]}|{key[1]}"
             self.cohort_metrics[label] = met.to_dict()
