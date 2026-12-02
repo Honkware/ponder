@@ -99,6 +99,20 @@ class Sys2RerankedAdapter(BaseAdapter):
         if hasattr(self.base_adapter, "close"):
             self.base_adapter.close()
 
+    @staticmethod
+    def _board_with_history(pos: EvalPosition, fallback: chess.Board) -> chess.Board:
+        if not pos.moves_prefix:
+            return fallback
+        hist = chess.Board()
+        try:
+            for uci in pos.moves_prefix:
+                hist.push_uci(uci)
+            if hist.board_fen() == fallback.board_fen() and hist.turn == fallback.turn:
+                return hist
+        except ValueError:
+            pass
+        return fallback
+
     def _rerank_one(self, pos: EvalPosition, base_pred: Prediction) -> Prediction:
         if pos.target_resign or not base_pred.move_probs:
             return base_pred
@@ -109,8 +123,19 @@ class Sys2RerankedAdapter(BaseAdapter):
 
         ordered = sorted(base_pred.move_probs.items(), key=lambda kv: (-kv[1], kv[0]))
         tactical_beta = self._effective_tactical_beta(pos)
+        eval_board = self._board_with_history(pos, board) if tactical_beta > 0.0 else board
+        top_repeats = False
+        if tactical_beta > 0.0 and eval_board.move_stack and ordered:
+            try:
+                eval_board.push_uci(ordered[0][0])
+                top_repeats = eval_board.is_repetition(2)
+            except ValueError:
+                top_repeats = False
+            else:
+                eval_board.pop()
+
         fast_path_cut = max(self.fast_path_top1, 0.98) if tactical_beta > 0.0 else self.fast_path_top1
-        if legal_count <= 2 or (ordered and ordered[0][1] >= fast_path_cut):
+        if legal_count <= 2 or (not top_repeats and ordered and ordered[0][1] >= fast_path_cut):
             return base_pred
 
         sf_res = None
@@ -123,7 +148,7 @@ class Sys2RerankedAdapter(BaseAdapter):
                 if len(top_moves) >= self.min_candidates and cum >= self.dynamic_cand_cum_prob:
                     break
             sf_res = self._sf.evaluate(
-                board,
+                eval_board,
                 top_moves,
                 classify_blunders=bool(self.hpd_projector is not None),
                 blunder_reply_nodes=self.blunder_reply_nodes,
@@ -206,7 +231,31 @@ class Sys2RerankedAdapter(BaseAdapter):
             )
 
         if tactical_beta > 0.0 and ex.cpls is not None and sf_res is not None:
-            cpls_valid = np.clip(ex.cpls[:n_valid].astype(np.float64), 0.0, 600.0)
+            cpls_valid = ex.cpls[:n_valid].astype(np.float64).copy()
+            if eval_board.move_stack:
+                exp_wdl = float(wdl_arr[0]) + 0.5 * float(wdl_arr[1])
+                best_cp = 0
+                if sf_res.horizon_evals:
+                    deep_cands = sf_res.horizon_evals[max(sf_res.horizon_evals)]
+                    if deep_cands:
+                        top_sf = deep_cands[0]
+                        if top_sf.mate is not None:
+                            best_cp = 10000 if top_sf.mate > 0 else -10000
+                        elif top_sf.cp is not None:
+                            best_cp = int(top_sf.cp)
+                if exp_wdl >= 0.56 or best_cp >= 50:
+                    for i, m in enumerate(valid_moves):
+                        try:
+                            eval_board.push_uci(m)
+                            if eval_board.is_repetition(3):
+                                cpls_valid[i] += 280.0
+                            elif eval_board.is_repetition(2):
+                                cpls_valid[i] += 120.0
+                        except ValueError:
+                            pass
+                        else:
+                            eval_board.pop()
+            cpls_valid = np.clip(cpls_valid, 0.0, 600.0)
             logits = np.log(np.maximum(valid_probs, 1e-12)) - tactical_beta * cpls_valid
             logits -= float(np.max(logits))
             weights = np.exp(logits)

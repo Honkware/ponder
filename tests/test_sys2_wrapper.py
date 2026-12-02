@@ -209,3 +209,99 @@ def test_sys2_wrapper_elo_tactical_filter_scales_with_elo_and_clock() -> None:
     p_2800_scramble = wrapped.predict(_make_pos(2800, 2.0))
     assert p_2800_scramble.move_probs["a2a3"] > p_2800_calm.move_probs["a2a3"]
 
+
+def test_sys2_wrapper_avoids_repetition_when_ahead_only() -> None:
+    from ponder.models.sys2.features import CandidateEval, MultiHorizonResult, classify_candidates
+
+    # After 1.Nf3 Nf6 2.Ng1 Ng8 3.Nf3 Nf6, playing 4.Ng1 reaches startpos for the 3rd time.
+    prefix = ("g1f3", "g8f6", "f3g1", "f6g8", "g1f3", "g8f6")
+    b = chess.Board()
+    for u in prefix:
+        b.push_uci(u)
+    fen = b.fen()
+
+    class _RepBiasAdapter(BaseAdapter):
+        name = "stub_rep"
+
+        def __init__(self, wdl: tuple[float, float, float]) -> None:
+            self._wdl = wdl
+
+        def predict_batch(self, positions: list[EvalPosition]) -> list[Prediction]:
+            out: list[Prediction] = []
+            for pos in positions:
+                bd = chess.Board(pos.fen)
+                moves = [m.uci() for m in bd.legal_moves]
+                probs = {m: 0.01 for m in moves}
+                probs["f3g1"] = 0.60  # triggers 3-fold repetition
+                probs["e2e4"] = 0.25  # sound non-repeating move
+                s = sum(probs.values())
+                out.append(
+                    Prediction(
+                        move_probs={m: p / s for m, p in probs.items()},
+                        wdl=self._wdl,
+                        think_s=2.0,
+                        resign_prob=0.0,
+                    )
+                )
+            return out
+
+    class _FlatSf:
+        def __init__(self, cp: int) -> None:
+            self._cp = cp
+
+        def evaluate(
+            self,
+            board: chess.Board,
+            candidate_ucis: list[str],
+            *,
+            classify_blunders: bool = False,
+            blunder_reply_nodes: int = 0,
+        ) -> MultiHorizonResult:
+            wdl_exp = 0.75 if self._cp > 0 else 0.20
+            evals = [
+                CandidateEval(move_uci=u, cp=self._cp, mate=None, wdl_expected=wdl_exp, pv=(u,))
+                for u in candidate_ucis
+            ]
+            return MultiHorizonResult(horizon_evals={16000: evals}, annotations=classify_candidates(evals), blunder_types={})
+
+        def close(self) -> None:
+            return None
+
+    pos = EvalPosition.from_fen(
+        fen,
+        moves_prefix=prefix,
+        self_elo=2800,
+        opp_elo=2800,
+        tc_base=300,
+        tc_inc=0,
+        self_clock_before=120.0,
+        opp_clock_before=120.0,
+    )
+
+    winning = Sys2RerankedAdapter(
+        _RepBiasAdapter((0.70, 0.20, 0.10)),
+        PonderSys2Reranker(),
+        stockfish_path=None,
+        keep_horizons=(True, True, True, False),
+        elo_tactical_floor=2000,
+        elo_tactical_max_beta=0.020,
+        device="cpu",
+    )
+    winning._sf = _FlatSf(cp=200)  # type: ignore[assignment]
+    p_win = winning.predict(pos)
+    assert p_win.move_probs["e2e4"] > p_win.move_probs["f3g1"]
+
+    losing = Sys2RerankedAdapter(
+        _RepBiasAdapter((0.10, 0.20, 0.70)),
+        PonderSys2Reranker(),
+        stockfish_path=None,
+        keep_horizons=(True, True, True, False),
+        elo_tactical_floor=2000,
+        elo_tactical_max_beta=0.020,
+        device="cpu",
+    )
+    losing._sf = _FlatSf(cp=-300)  # type: ignore[assignment]
+    p_loss = losing.predict(pos)
+    assert p_loss.move_probs["f3g1"] > p_loss.move_probs["e2e4"]
+
+
