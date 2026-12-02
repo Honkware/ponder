@@ -42,7 +42,7 @@ log = logging.getLogger("ponder.bot")
 _ELO_CMD_RE = re.compile(r"^\s*!elo\s+(\d{3,4})\s*$", re.IGNORECASE)
 
 
-def parse_elo_command(text: str, *, min_elo: int = 800, max_elo: int = 2600) -> int | None:
+def parse_elo_command(text: str, *, min_elo: int = 600, max_elo: int = 2800) -> int | None:
     """Parse an in-game ``!elo <rating>`` chat override command, clamped to [min_elo, max_elo]."""
     m = _ELO_CMD_RE.match(text or "")
     if not m:
@@ -58,8 +58,8 @@ class BotAccountConfig:
     token: str
     mode: str = "adaptive"  # "adaptive" | "adaptive_casual" | "fixed"
     target_elo: int = 1600
-    min_elo: int = 1000
-    max_elo: int = 2600
+    min_elo: int = 600
+    max_elo: int = 2800
     allow_rated: bool = True
     allow_casual: bool = True
     allow_variants: tuple[str, ...] = ("standard",)
@@ -572,6 +572,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--token", default=None, help="Lichess BOT API token (or set LICHESS_BOT_TOKEN)")
     ap.add_argument("--mode", default="adaptive", choices=["adaptive", "adaptive_casual", "fixed"])
     ap.add_argument("--elo", type=int, default=1600, help="Target Elo for fixed mode / fallback")
+    ap.add_argument("--min-elo", type=int, default=600, help="Minimum conditioned Elo clamp")
+    ap.add_argument("--max-elo", type=int, default=2800, help="Maximum conditioned Elo clamp")
+    ap.add_argument("--max-games", type=int, default=4, help="Maximum concurrent Lichess games")
+    ap.add_argument("--no-bots", action="store_true", help="Decline challenges from other BOT accounts")
     ap.add_argument("--repo", default=DEFAULT_MODEL_REPO, help="HF model repo ID")
     ap.add_argument("--model", default=DEFAULT_SYS1_FILE, help="System-1 ONNX file or local path")
     ap.add_argument("--sys2", default="", help="Optional System-2 ONNX file or local path")
@@ -595,6 +599,10 @@ def main(argv: list[str] | None = None) -> int:
                 token=token,
                 mode=args.mode,
                 target_elo=args.elo,
+                min_elo=args.min_elo,
+                max_elo=args.max_elo,
+                max_concurrent_games=args.max_games,
+                accept_bots=not args.no_bots,
                 simulate_think_time=not args.no_think_sleep,
             )
         ]
