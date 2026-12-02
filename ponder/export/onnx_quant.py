@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import json
 import math
 import time
@@ -236,12 +237,15 @@ def _compress_onnx_weights_int8(src_path: Path, dst_path: Path, min_elems: int =
     model = onnx.load(str(src_path))
     model = _bump_opset(model, min_opset=17, min_ir=8)
     graph = model.graph
+    live_names: set[str] = {o.name for o in graph.output}
+    for node in graph.node:
+        live_names.update(node.input)
     deq_nodes: list[onnx.NodeProto] = []
     extra_inits: list[onnx.TensorProto] = []
     replaced: dict[str, str] = {}
 
     for idx, init in enumerate(list(graph.initializer)):
-        if init.data_type != TensorProto.FLOAT or init.name in replaced:
+        if init.data_type != TensorProto.FLOAT or init.name in replaced or init.name not in live_names:
             continue
         arr = numpy_helper.to_array(init)
         if arr.ndim < 2 or arr.size < min_elems:
@@ -472,24 +476,81 @@ def _export_w4a16_matmul_nbits(
     )
 
     model = onnx.load(str(src_fp32_path))
-    # Keep sensitive stems and output heads out of 4-bit; quantize only looped GAB block MatMuls.
+    # Inline no-op Identity nodes (TorchScript inserts them on looped weight-tied blocks)
+    # so MatMulNBitsQuantizer sees the weight initializers on every loop iteration.
+    graph_outputs = {o.name for o in model.graph.output}
+    id_map: dict[str, str] = {}
+    kept_nodes = []
+    for node in model.graph.node:
+        if node.op_type == "Identity" and len(node.input) == 1 and len(node.output) == 1 and node.output[0] not in graph_outputs:
+            src_name = node.input[0]
+            while src_name in id_map:
+                src_name = id_map[src_name]
+            id_map[node.output[0]] = src_name
+        else:
+            kept_nodes.append(node)
+    if id_map:
+        for node in kept_nodes:
+            for idx, inp in enumerate(node.input):
+                if inp in id_map:
+                    node.input[idx] = id_map[inp]
+        del model.graph.node[:]
+        model.graph.node.extend(kept_nodes)
+
+    # Keep sensitive stems and output heads out of 4-bit; quantize looped GAB blocks + hoisted cross-K/V.
     nodes_to_exclude: list[str] = []
     for node in model.graph.node:
         if node.op_type in ("MatMul", "Gemm"):
             joined = " ".join([node.name, *node.input, *node.output])
-            if "blocks." not in joined and "blocks/" not in joined and "/blocks/" not in joined:
-                if node.name:
-                    nodes_to_exclude.append(node.name)
+            is_block = (
+                "blocks." in joined
+                or "blocks/" in joined
+                or "/blocks/" in joined
+                or "/k_proj" in node.name
+                or "/v_proj" in node.name
+            )
+            if not is_block and node.name:
+                nodes_to_exclude.append(node.name)
 
     q_cfg = DefaultWeightOnlyQuantConfig(
         block_size=int(group_size),
         is_symmetric=False,
         accuracy_level=int(accuracy_level),
         bits=4,
-        nodes_to_exclude=nodes_to_exclude if nodes_to_exclude else None,
     )
-    quant = MatMulNBitsQuantizer(model, algo_config=q_cfg)
+    quant = MatMulNBitsQuantizer(
+        model,
+        nodes_to_exclude=nodes_to_exclude if nodes_to_exclude else None,
+        algo_config=q_cfg,
+    )
     quant.process()
+
+    # Prune dead FP32 initializers left behind by MatMulNBitsQuantizer and dedup weight-tied loops.
+    q_graph = quant.model.model.graph
+    live_inputs: set[str] = {o.name for o in q_graph.output}
+    for node in q_graph.node:
+        live_inputs.update(node.input)
+    seen_inits: dict[tuple[int, tuple[int, ...], bytes], str] = {}
+    alias_map: dict[str, str] = {}
+    kept_inits = []
+    for init in q_graph.initializer:
+        if init.name not in live_inputs:
+            continue
+        raw = init.raw_data if init.raw_data else init.SerializeToString()
+        key = (int(init.data_type), tuple(init.dims), hashlib.sha256(raw).digest())
+        if key in seen_inits:
+            alias_map[init.name] = seen_inits[key]
+        else:
+            seen_inits[key] = init.name
+            kept_inits.append(init)
+    if alias_map:
+        for node in q_graph.node:
+            for idx, inp in enumerate(node.input):
+                if inp in alias_map:
+                    node.input[idx] = alias_map[inp]
+    del q_graph.initializer[:]
+    q_graph.initializer.extend(kept_inits)
+
     tmp_nbits = dst_path.with_suffix(".tmp_nbits.onnx")
     quant.model.save_model_to_file(str(tmp_nbits), use_external_data_format=False)
     try:

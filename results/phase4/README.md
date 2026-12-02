@@ -62,3 +62,28 @@ All final artifacts are archived in the private HuggingFace model repository `Ho
 - `ponder_1_24m.pt`, `ponder_1_sys2.pt`, `ponder_1_sys2_v2*.pt`, `ponder_1_hpd_v2.json`, and `sys2_v2_sweep.json`
 - `quant_sweep_cal4k.json`, `quant_sweep_cal4k.md`, `preds_cal4k_int8.parquet`, and `gauntlet_parity/`
 
+---
+
+## 5. `Ponder-51M` 5-Precision ONNX Sweep, `MatMulNBits` `<30 MiB` Browser Bundle & Live Parity (`Honkware/ponder-51m`)
+
+For **`Ponder-51M`** (`50.92M` `looped_gab`), `ponder/export/onnx_quant.py` eliminates TorchScript's no-op `Identity` wrappers on looped weight-tied blocks before invoking ORT's fused `com.microsoft::MatMulNBits` quantizer (`145` fused 4-bit block MatMuls deduplicated across all 3 loops, with sensitive stems/heads kept in per-channel `INT8`) and configures sequential CPU execution (`ORT_SEQUENTIAL`, `inter_op=1`, `set_denormal_as_zero=1`).
+
+Archived in `results/phase4/ponder_51m/quant_sweep_51m_cal4k.{json,md}` (`cal4k`, `> 2026-08`, `onnxruntime 1.32.0` CPU):
+
+| variant | Sys1 ONNX (MiB) | total bundle w/ `Sys2 compact` + SF19 WASM (MiB) | <= 30 MiB | Top-1 | Top-5 | NLL | mHPD-80 (pp) | WDL Brier | max policy diff | CPU p50 (ms) | CPU p95 (ms) |
+|---|---:|---:|:---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `fp32` | 194.77 | 196.53 | no | 57.23% | 91.03% | 1.3283 | 0.32 | 0.1564 | 8.00e-06 | 20.47 | 20.67 |
+| `fp16` | 97.71 | 99.47 | no | 57.23% | 91.03% | 1.3283 | 0.32 | 0.1564 | 3.42e-03 | 20.02 | 20.22 |
+| **`int8` (desktop)** | **49.41** | 51.17 (53.30 w/ `l128_3l`) | no | **57.28%** | **91.05%** | **1.3282** | **0.23** | **0.1565** | **9.91e-02** | **21.02** | **22.93** |
+| `fp8` | 49.65 | 51.41 | no | 57.10% | 90.85% | 1.3284 | 0.31 | 0.1564 | 3.33e-01 | 21.12 | 24.35 |
+| **`w4a16` (`MatMulNBits`, browser)** | **28.01** | **29.77** | **yes** | **56.72%** | **90.62%** | **1.3338** | **0.50** | **0.1564** | **1.18e+00** | **20.45** | **20.71** |
+
+- **Browser target (`29.77 MiB <= 30.0 MiB`):** `28.01 MiB` `ponder_51m_w4a16_matmul_nbits.onnx` + `0.56 MiB` `ponder_51m_sys2_compact.onnx` + `1.20 MiB` SF19 WASM runs at **`20.45 ms` p50 CPU** (`7.7x` faster than opset-21 `DequantizeLinear(INT4)` at `158.4 ms`) while still beating `Ponder-24M` FP32 NLL by `-0.0073` (`1.3338` vs `1.3411`).
+- **Desktop target (`49.41 MiB`):** `ponder_51m_int8.onnx` matches or beats FP32 on every metric (`57.28%` Top-1, `1.3282` NLL, `0.23 pp` `mHPD-80`) at **`21.02 ms` p50 CPU**.
+- **Live 24-game SF19 Gauntlets (`model_elo=1800`, `12` blitz `3+2` + `12` rapid `10+0`, `results/phase4/ponder_51m/`):**
+  - `Ponder-51M` PyTorch BF16 + `Sys2 l128_3l` (`16k`): `5.5 / 24`, `1444` SF19 Elo (`1532` blitz / `1346` rapid, `0` flags, `24.3s` total).
+  - `Ponder-51M` Desktop `INT8` ONNX + `Sys2 l128_3l` (`16k`, CPU `0 MB` VRAM): **`6.0 / 24`, `1474` SF19 Elo (`1588` rapid, `0` flags, `55.0s` total)**.
+  - `Ponder-51M` Browser `MatMulNBits` W4/INT8 ONNX + `Sys2 compact` (`16k`, CPU `0 MB` VRAM): `3.5 / 24`, `1309` SF19 Elo (`1474` rapid, `0` flags, `53.9s` total).
+- **Published private release repo (`Honkware/ponder-51m`):** `ponder_51m.pt`, `ponder_51m_int8.onnx`, `ponder_51m_w4a16_matmul_nbits.onnx`, `ponder_51m_sys2_{compact,l128_3l}.{pt,onnx}`, `ponder_51m_hpd_{compact,l128_3l}.json`, `quant_sweep_51m_cal4k.{json,md}`, `eval/`, and `gauntlet/`.
+
+

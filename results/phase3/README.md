@@ -114,3 +114,33 @@ Key takeaways from the v1 vs v2 comparison:
 - Raw `l128_3l` (`16k`, no HPD) delivers `8.0/24` (`1588` overall, `1696` rapid with `0/12` flags, `+208` Elo over standalone System-1), while v1 (`0.49 MB` + `ponder_1_hpd.json`) remains the leader on post-HPD calibration (`0.11 pp` mHPD-80, `1.05 pp` Class L1, `11.43%` blunder rate) and peak live gauntlet score (`9.0/24`, `1749` rapid) because `sys2_v2_hpd_cal`'s 4-month average Top-1 (`55.1%`, matching `eval35k`) sits below `cal4k`'s easier rapid sample (`57.0%`).
 - Because each variant leads a distinct axis under the `30 MB` budget, `ponder_1_sys2.onnx` (v1, `0.49 MB`) stays the default compact human-fidelity release in `Honkware/ponder-1-24m`, with `ponder_1_sys2_v2_l128_3l.onnx` (`2.32 MB`), `ponder_1_sys2_v2_m96_3l.onnx` (`1.37 MB`), and `ponder_1_sys2_v2.onnx` (`2.98 MB`) published alongside it as drop-in upgrades.
 
+---
+
+## 7. `Ponder-51M` Scaling & System-2 v2 (`Honkware/ponder-51m`)
+
+To test larger looped-transformer scaling under the same `<30 MiB` browser budget ceiling, we trained **`Ponder-51M`** (`50,922,247` params: `looped_gab`, `d_model=768`, `n_heads=12`, `n_layers=5`, `n_loops=3` = `15` effective layers, `d_ff=2048`, `policy_head_dim=192`) on RTX PRO 6000 Blackwell (`sm_120`, `3.54 step/s` / `371 TFLOPS` sustained BF16 with batched NorMuon, BF16-I/O RMSNorm, cached cross-attention K/V, and contiguous RAM streaming).
+
+### Stage Progression (`> 2026-08` Strictly Post-Cutoff)
+
+| stage | corpus / recipe | `cal4k` Top-1 / NLL | `elite2600` Top-1 / NLL | `eval35k` Top-1 / NLL | `eval35k` Resign F1 / Think MAE |
+|---|---|---:|---:|---:|---:|
+| Stage 1 (`24.2k` steps) | `12.4M` rows | 55.97% / 1.3555 | 61.16% / 1.1736 | 55.48% / 1.3650 | 0.710 / - |
+| Stage 2 (`41.9k` cum.) | `18.1M` rows | 56.36% / 1.3425 | 61.63% / 1.1560 | 55.88% / 1.3540 | 0.6808 / - |
+| Stage 3A (`77.3k` cum.) | `18.1M` rows (`54.6%` super-ens, `--ema-no-warmup`, `resign_pos_w=1.88`) | 57.23% / 1.3295 | 61.71% / 1.1355 | 56.16% / 1.3427 | 0.7343 / 6.35s |
+| **Stage 3B + OOS Polish (`86.9k` cum.)** | **1 epoch pure `9.85M` super-ens cooldown (`--freeze-resign-head`)** | **57.31% / 1.3284** | **62.57% / 1.1322** | **56.35% / 1.3425** | **0.7358 / 6.37s** |
+
+- Counterfactual clock probes (`results/phase3/ponder_51m/clock_probes.json`): `perm_nll_penalty = +0.0406 nats`, `hi90_vs_lo05` top-1 flip rate `18.0%`, mean think delta `+0.871s`.
+- Pre-cutoff calibration selection (`scripts/polish_sys1.py`, `8,000` strictly `<= 2026-08` OOS rows from `phase2_train_raw.parquet`) selected `stage3b_latest.pt` (`nll=1.3648`, `T*=1.028` already near optimal).
+
+### `Ponder-51M + Ponder-Sys2` v2 (`217k` OOS Rows, `> 2026-08`)
+
+Both `compact` (`64/2L`, `124k` params, `0.56 MiB` ONNX for the `<30 MiB` browser bundle) and `l128_3l` (`128/3L`, `577k` params, `2.69 MiB` ONNX for desktop) were trained on `217k` strictly pre-cutoff OOS rows scored with `Ponder-51M` priors and 4-horizon Stockfish 19 ladders (`160/1600/16000/60000` nodes), then evaluated across all three post-cutoff splits (including full `eval35k` `35,479` positions). Summaries and SF19 MultiPV forensics are archived in `results/phase3/ponder_51m/`.
+
+| model | `cal4k` Top-1 / NLL (`WDL AUC`, `Think MAE`) | `elite2600` Top-1 / NLL | `eval35k` Top-1 / NLL (`Think MAE`, `Resign F1`) | `cal4k` SF19 Class L1 / Sev MAE / Blunder % |
+|---|---:|---:|---:|---:|
+| `Temporal-79M` | 57.54% / 1.3203 (`0.840`, `7.45s`) | 62.20% / 1.1489 | 56.57% / 1.3280 (`6.36s`, `0.734`) | 3.10 pp / 5.7 cp / 12.69% |
+| `Ponder-51M` (Sys1) | 57.31% / 1.3284 (`0.8391`, `7.48s`) | 62.57% / 1.1322 | 56.35% / 1.3425 (`6.37s`, `0.7358`) | 3.04 pp / 4.2 cp / 12.31% |
+| `Ponder-51M + Sys2 compact (60k)` | 57.31% / 1.3254 (`0.8401`, `6.86s`) | 62.88% / 1.1212 | 56.34% / 1.3407 (`5.95s`, `0.7358`) | - |
+| **`Ponder-51M + Sys2 l128_3l (60k)`** | **57.10% / 1.3252 (`0.8403`, `6.85s`)** | **63.04% / 1.1206** | **56.30% / 1.3406 (`5.94s`, `0.7358`)** | **1.64 pp / 3.7 cp / 11.72%** (human `11.28%`) |
+
+

@@ -1,0 +1,40 @@
+{
+  "adapter_name": "ponder_sys1_looped_gab",
+  "device": "cuda",
+  "elapsed_s": 1.079,
+  "gpu": {
+    "cuda_available": true,
+    "device_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+    "platform": "Linux-6.6.159+-x86_64-with-glibc2.39",
+    "python": "3.13.16",
+    "torch_version": "2.14.1+cu130",
+    "vram_total_mb": 97250.1
+  },
+  "input": "/content/data/phase1_elite_2600.parquet",
+  "load_s": 0.529,
+  "metrics": {
+    "n_games": 1277,
+    "n_move_positions": 1277,
+    "n_positions": 1277,
+    "nll": 1.1322000701011563,
+    "resign_f1": 0.0,
+    "resign_precision": 0.0,
+    "resign_recall": 0.0,
+    "think_mae": 1.0529952532932458,
+    "think_median_ae": 0.5531685122096268,
+    "think_pearson_r": 0.6183936288868912,
+    "think_spearman_rho": 0.6973513123704403,
+    "top1": 0.6256851996867658,
+    "top3": 0.874706342991386,
+    "top5": 0.9467501957713391,
+    "wdl_acc": 0.66327329678935,
+    "wdl_auc": 0.7973266365569867,
+    "wdl_brier": 0.17235216231341793,
+    "wdl_logloss": 0.6805483922812264
+  },
+  "model": "ponder_sys1",
+  "n_scored": 1277,
+  "output": "/content/out/ponder_1_51m_final/preds_polished_elite2600.parquet",
+  "peak_vram_mb": 1325.2,
+  "positions_per_sec": 1183.74
+}

@@ -1,0 +1,24 @@
+{
+  "models": {
+    "ponder_1_51m_final": {
+      "hi90_vs_lo05": {
+        "mean_js_nats": 0.01679,
+        "mean_think_delta_s": 0.871,
+        "n_move": 200,
+        "top1_flip_rate": 0.18
+      },
+      "orig_nll": 1.336,
+      "orig_top1": 0.56,
+      "orig_vs_perm": {
+        "mean_js_nats": 0.01262,
+        "mean_think_delta_s": 0.856,
+        "n_move": 200,
+        "top1_flip_rate": 0.115
+      },
+      "perm_nll": 1.3767,
+      "perm_nll_penalty": 0.04063,
+      "perm_top1": 0.565
+    }
+  },
+  "n_positions": 200
+}

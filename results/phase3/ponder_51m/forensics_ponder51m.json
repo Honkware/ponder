@@ -1,0 +1,1380 @@
+{
+  "models": {
+    "ponder_51m_sys1": {
+      "overall": {
+        "class_l1_pp": 3.042,
+        "human_blunder_count": 440,
+        "human_class_dist": {
+          "best": 0.6833,
+          "blunder": 0.1128,
+          "excellent": 0.0644,
+          "good": 0.0528,
+          "inaccuracy": 0.0441,
+          "mistake": 0.0426
+        },
+        "human_cpl_by_class": {
+          "best": 41.61,
+          "blunder": 305.45,
+          "excellent": 44.7,
+          "good": 70.77,
+          "inaccuracy": 62.59,
+          "mistake": 88.46
+        },
+        "human_piece_drop_share": 0.2023,
+        "mhpd_80_abs_pp": 0.3,
+        "mhpd_80_signed_pp": 0.3,
+        "model_class_dist": {
+          "best": 0.6708,
+          "blunder": 0.1231,
+          "excellent": 0.0655,
+          "good": 0.0502,
+          "inaccuracy": 0.0463,
+          "mistake": 0.0442
+        },
+        "model_cpl_by_class": {
+          "best": 44.69,
+          "blunder": 309.97,
+          "excellent": 53.66,
+          "good": 64.27,
+          "inaccuracy": 64.04,
+          "mistake": 87.96
+        },
+        "model_expected_blunder_rate": 0.1231,
+        "model_expected_piece_drop_share": 0.2085,
+        "model_top1_blunder_count": 299,
+        "model_top1_piece_drop_share": 0.1605,
+        "n_positions": 3900,
+        "severity_mae_cp": 4.17
+      },
+      "strata": {
+        "clock_band": {
+          "comfortable": {
+            "class_l1_pp": 3.036,
+            "human_blunder_count": 385,
+            "human_class_dist": {
+              "best": 0.6491,
+              "blunder": 0.1216,
+              "excellent": 0.0717,
+              "good": 0.0594,
+              "inaccuracy": 0.0499,
+              "mistake": 0.0483
+            },
+            "human_cpl_by_class": {
+              "best": 39.68,
+              "blunder": 297.92,
+              "excellent": 41.33,
+              "good": 65.25,
+              "inaccuracy": 58.17,
+              "mistake": 88.92
+            },
+            "human_piece_drop_share": 0.2052,
+            "mhpd_80_abs_pp": 0.404,
+            "mhpd_80_signed_pp": 0.404,
+            "model_class_dist": {
+              "best": 0.6364,
+              "blunder": 0.132,
+              "excellent": 0.0727,
+              "good": 0.0569,
+              "inaccuracy": 0.053,
+              "mistake": 0.0491
+            },
+            "model_cpl_by_class": {
+              "best": 43.7,
+              "blunder": 293.39,
+              "excellent": 50.51,
+              "good": 57.05,
+              "inaccuracy": 61.04,
+              "mistake": 85.46
+            },
+            "model_expected_blunder_rate": 0.132,
+            "model_expected_piece_drop_share": 0.2054,
+            "model_top1_blunder_count": 260,
+            "model_top1_piece_drop_share": 0.1615,
+            "n_positions": 3166,
+            "severity_mae_cp": 5.38
+          },
+          "critical": {
+            "class_l1_pp": 8.453,
+            "human_blunder_count": 5,
+            "human_class_dist": {
+              "best": 0.8649,
+              "blunder": 0.0676,
+              "excellent": 0.027,
+              "good": 0.027,
+              "inaccuracy": 0.0135,
+              "mistake": 0.0
+            },
+            "human_cpl_by_class": {
+              "best": 34.19,
+              "blunder": 605.8,
+              "excellent": 34.5,
+              "good": 257.5,
+              "inaccuracy": 10.0
+            },
+            "human_piece_drop_share": 0.0,
+            "mhpd_80_abs_pp": 3.316,
+            "mhpd_80_signed_pp": 3.316,
+            "model_class_dist": {
+              "best": 0.8226,
+              "blunder": 0.0904,
+              "excellent": 0.0275,
+              "good": 0.0285,
+              "inaccuracy": 0.0182,
+              "mistake": 0.0129
+            },
+            "model_cpl_by_class": {
+              "best": 42.73,
+              "blunder": 594.29,
+              "excellent": 54.23,
+              "good": 206.68,
+              "inaccuracy": 38.78,
+              "mistake": 62.46
+            },
+            "model_expected_blunder_rate": 0.0904,
+            "model_expected_piece_drop_share": 0.2616,
+            "model_top1_blunder_count": 5,
+            "model_top1_piece_drop_share": 0.2,
+            "n_positions": 74,
+            "severity_mae_cp": 23.88
+          },
+          "moderate": {
+            "class_l1_pp": 2.435,
+            "human_blunder_count": 37,
+            "human_class_dist": {
+              "best": 0.8174,
+              "blunder": 0.0804,
+              "excellent": 0.0304,
+              "good": 0.0261,
+              "inaccuracy": 0.0196,
+              "mistake": 0.0261
+            },
+            "human_cpl_by_class": {
+              "best": 50.79,
+              "blunder": 258.86,
+              "excellent": 84.14,
+              "good": 126.0,
+              "inaccuracy": 140.11,
+              "mistake": 87.33
+            },
+            "human_piece_drop_share": 0.1892,
+            "mhpd_80_abs_pp": 0.922,
+            "mhpd_80_signed_pp": -0.922,
+            "model_class_dist": {
+              "best": 0.8104,
+              "blunder": 0.0874,
+              "excellent": 0.0356,
+              "good": 0.0218,
+              "inaccuracy": 0.0189,
+              "mistake": 0.0259
+            },
+            "model_cpl_by_class": {
+              "best": 50.46,
+              "blunder": 380.31,
+              "excellent": 73.91,
+              "good": 129.34,
+              "inaccuracy": 115.95,
+              "mistake": 118.35
+            },
+            "model_expected_blunder_rate": 0.0874,
+            "model_expected_piece_drop_share": 0.2167,
+            "model_top1_blunder_count": 26,
+            "model_top1_piece_drop_share": 0.1538,
+            "n_positions": 460,
+            "severity_mae_cp": 31.75
+          },
+          "pressured": {
+            "class_l1_pp": 5.27,
+            "human_blunder_count": 13,
+            "human_class_dist": {
+              "best": 0.85,
+              "blunder": 0.065,
+              "excellent": 0.04,
+              "good": 0.02,
+              "inaccuracy": 0.02,
+              "mistake": 0.005
+            },
+            "human_cpl_by_class": {
+              "best": 47.4,
+              "blunder": 545.77,
+              "excellent": 73.88,
+              "good": 71.25,
+              "inaccuracy": 76.0,
+              "mistake": 33.0
+            },
+            "human_piece_drop_share": 0.2308,
+            "mhpd_80_abs_pp": 0.351,
+            "mhpd_80_signed_pp": 0.351,
+            "model_class_dist": {
+              "best": 0.8378,
+              "blunder": 0.0761,
+              "excellent": 0.0349,
+              "good": 0.0169,
+              "inaccuracy": 0.014,
+              "mistake": 0.0203
+            },
+            "model_cpl_by_class": {
+              "best": 44.42,
+              "blunder": 454.16,
+              "excellent": 109.85,
+              "good": 166.98,
+              "inaccuracy": 94.72,
+              "mistake": 100.93
+            },
+            "model_expected_blunder_rate": 0.0761,
+            "model_expected_piece_drop_share": 0.2477,
+            "model_top1_blunder_count": 8,
+            "model_top1_piece_drop_share": 0.125,
+            "n_positions": 200,
+            "severity_mae_cp": 52.16
+          }
+        },
+        "elo_band": {
+          "1200_1599": {
+            "class_l1_pp": 2.288,
+            "human_blunder_count": 133,
+            "human_class_dist": {
+              "best": 0.6759,
+              "blunder": 0.1187,
+              "excellent": 0.058,
+              "good": 0.0509,
+              "inaccuracy": 0.0518,
+              "mistake": 0.0446
+            },
+            "human_cpl_by_class": {
+              "best": 41.39,
+              "blunder": 301.8,
+              "excellent": 52.71,
+              "good": 65.56,
+              "inaccuracy": 55.31,
+              "mistake": 85.58
+            },
+            "human_piece_drop_share": 0.203,
+            "mhpd_80_abs_pp": 0.061,
+            "mhpd_80_signed_pp": -0.061,
+            "model_class_dist": {
+              "best": 0.6701,
+              "blunder": 0.1286,
+              "excellent": 0.0569,
+              "good": 0.0512,
+              "inaccuracy": 0.0473,
+              "mistake": 0.0459
+            },
+            "model_cpl_by_class": {
+              "best": 43.3,
+              "blunder": 299.0,
+              "excellent": 62.01,
+              "good": 70.16,
+              "inaccuracy": 69.54,
+              "mistake": 85.81
+            },
+            "model_expected_blunder_rate": 0.1286,
+            "model_expected_piece_drop_share": 0.2111,
+            "model_top1_blunder_count": 89,
+            "model_top1_piece_drop_share": 0.1573,
+            "n_positions": 1120,
+            "severity_mae_cp": 5.51
+          },
+          "1600_1999": {
+            "class_l1_pp": 3.425,
+            "human_blunder_count": 106,
+            "human_class_dist": {
+              "best": 0.671,
+              "blunder": 0.1063,
+              "excellent": 0.0682,
+              "good": 0.0612,
+              "inaccuracy": 0.0491,
+              "mistake": 0.0441
+            },
+            "human_cpl_by_class": {
+              "best": 32.2,
+              "blunder": 282.29,
+              "excellent": 48.15,
+              "good": 65.98,
+              "inaccuracy": 63.16,
+              "mistake": 82.07
+            },
+            "human_piece_drop_share": 0.1604,
+            "mhpd_80_abs_pp": 1.306,
+            "mhpd_80_signed_pp": 1.306,
+            "model_class_dist": {
+              "best": 0.6546,
+              "blunder": 0.1125,
+              "excellent": 0.0756,
+              "good": 0.0606,
+              "inaccuracy": 0.0528,
+              "mistake": 0.0439
+            },
+            "model_cpl_by_class": {
+              "best": 37.96,
+              "blunder": 279.01,
+              "excellent": 52.96,
+              "good": 49.72,
+              "inaccuracy": 58.19,
+              "mistake": 80.24
+            },
+            "model_expected_blunder_rate": 0.1125,
+            "model_expected_piece_drop_share": 0.174,
+            "model_top1_blunder_count": 64,
+            "model_top1_piece_drop_share": 0.1562,
+            "n_positions": 997,
+            "severity_mae_cp": 6.15
+          },
+          "2000_2399": {
+            "class_l1_pp": 8.451,
+            "human_blunder_count": 49,
+            "human_class_dist": {
+              "best": 0.695,
+              "blunder": 0.0849,
+              "excellent": 0.0763,
+              "good": 0.0503,
+              "inaccuracy": 0.0347,
+              "mistake": 0.0589
+            },
+            "human_cpl_by_class": {
+              "best": 34.15,
+              "blunder": 243.96,
+              "excellent": 24.73,
+              "good": 54.0,
+              "inaccuracy": 48.85,
+              "mistake": 66.12
+            },
+            "human_piece_drop_share": 0.1837,
+            "mhpd_80_abs_pp": 2.012,
+            "mhpd_80_signed_pp": 2.012,
+            "model_class_dist": {
+              "best": 0.6629,
+              "blunder": 0.118,
+              "excellent": 0.0757,
+              "good": 0.044,
+              "inaccuracy": 0.0438,
+              "mistake": 0.0556
+            },
+            "model_cpl_by_class": {
+              "best": 35.57,
+              "blunder": 255.57,
+              "excellent": 27.63,
+              "good": 59.96,
+              "inaccuracy": 53.26,
+              "mistake": 79.8
+            },
+            "model_expected_blunder_rate": 0.118,
+            "model_expected_piece_drop_share": 0.1684,
+            "model_top1_blunder_count": 45,
+            "model_top1_piece_drop_share": 0.1556,
+            "n_positions": 577,
+            "severity_mae_cp": 6.66
+          },
+          "2400_plus": {
+            "class_l1_pp": 7.089,
+            "human_blunder_count": 23,
+            "human_class_dist": {
+              "best": 0.6732,
+              "blunder": 0.0895,
+              "excellent": 0.0934,
+              "good": 0.0545,
+              "inaccuracy": 0.0661,
+              "mistake": 0.0233
+            },
+            "human_cpl_by_class": {
+              "best": 44.86,
+              "blunder": 189.52,
+              "excellent": 23.71,
+              "good": 26.36,
+              "inaccuracy": 58.18,
+              "mistake": 50.0
+            },
+            "human_piece_drop_share": 0.087,
+            "mhpd_80_abs_pp": 1.638,
+            "mhpd_80_signed_pp": -1.638,
+            "model_class_dist": {
+              "best": 0.6462,
+              "blunder": 0.0958,
+              "excellent": 0.1032,
+              "good": 0.0571,
+              "inaccuracy": 0.0576,
+              "mistake": 0.0401
+            },
+            "model_cpl_by_class": {
+              "best": 41.63,
+              "blunder": 194.55,
+              "excellent": 39.24,
+              "good": 37.99,
+              "inaccuracy": 53.21,
+              "mistake": 69.38
+            },
+            "model_expected_blunder_rate": 0.0958,
+            "model_expected_piece_drop_share": 0.1335,
+            "model_top1_blunder_count": 17,
+            "model_top1_piece_drop_share": 0.1176,
+            "n_positions": 257,
+            "severity_mae_cp": 9.96
+          },
+          "under_1200": {
+            "class_l1_pp": 2.455,
+            "human_blunder_count": 129,
+            "human_class_dist": {
+              "best": 0.7007,
+              "blunder": 0.1359,
+              "excellent": 0.0527,
+              "good": 0.0474,
+              "inaccuracy": 0.0295,
+              "mistake": 0.0337
+            },
+            "human_cpl_by_class": {
+              "best": 54.97,
+              "blunder": 372.28,
+              "excellent": 57.26,
+              "good": 108.49,
+              "inaccuracy": 89.18,
+              "mistake": 132.72
+            },
+            "human_piece_drop_share": 0.2636,
+            "mhpd_80_abs_pp": 0.847,
+            "mhpd_80_signed_pp": -0.847,
+            "model_class_dist": {
+              "best": 0.7,
+              "blunder": 0.1381,
+              "excellent": 0.0488,
+              "good": 0.0398,
+              "inaccuracy": 0.0367,
+              "mistake": 0.0366
+            },
+            "model_cpl_by_class": {
+              "best": 58.86,
+              "blunder": 398.45,
+              "excellent": 76.14,
+              "good": 91.76,
+              "inaccuracy": 76.94,
+              "mistake": 113.95
+            },
+            "model_expected_blunder_rate": 0.1381,
+            "model_expected_piece_drop_share": 0.2701,
+            "model_top1_blunder_count": 84,
+            "model_top1_piece_drop_share": 0.1786,
+            "n_positions": 949,
+            "severity_mae_cp": 16.11
+          }
+        },
+        "think_band": {
+          "0_1s": {
+            "class_l1_pp": 7.567,
+            "human_blunder_count": 57,
+            "human_class_dist": {
+              "best": 0.7196,
+              "blunder": 0.0815,
+              "excellent": 0.073,
+              "good": 0.0415,
+              "inaccuracy": 0.0443,
+              "mistake": 0.0401
+            },
+            "human_cpl_by_class": {
+              "best": 31.08,
+              "blunder": 286.86,
+              "excellent": 32.98,
+              "good": 63.1,
+              "inaccuracy": 72.94,
+              "mistake": 76.79
+            },
+            "human_piece_drop_share": 0.2281,
+            "mhpd_80_abs_pp": 2.299,
+            "mhpd_80_signed_pp": 2.299,
+            "model_class_dist": {
+              "best": 0.6821,
+              "blunder": 0.0972,
+              "excellent": 0.0824,
+              "good": 0.0486,
+              "inaccuracy": 0.044,
+              "mistake": 0.0457
+            },
+            "model_cpl_by_class": {
+              "best": 31.2,
+              "blunder": 275.43,
+              "excellent": 36.91,
+              "good": 58.56,
+              "inaccuracy": 69.26,
+              "mistake": 74.88
+            },
+            "model_expected_blunder_rate": 0.0972,
+            "model_expected_piece_drop_share": 0.1857,
+            "model_top1_blunder_count": 46,
+            "model_top1_piece_drop_share": 0.1087,
+            "n_positions": 699,
+            "severity_mae_cp": 4.27
+          },
+          "1_2s": {
+            "class_l1_pp": 6.089,
+            "human_blunder_count": 38,
+            "human_class_dist": {
+              "best": 0.7447,
+              "blunder": 0.0735,
+              "excellent": 0.0619,
+              "good": 0.058,
+              "inaccuracy": 0.0271,
+              "mistake": 0.0348
+            },
+            "human_cpl_by_class": {
+              "best": 36.4,
+              "blunder": 257.5,
+              "excellent": 48.94,
+              "good": 49.73,
+              "inaccuracy": 80.14,
+              "mistake": 67.56
+            },
+            "human_piece_drop_share": 0.1316,
+            "mhpd_80_abs_pp": 0.693,
+            "mhpd_80_signed_pp": 0.693,
+            "model_class_dist": {
+              "best": 0.73,
+              "blunder": 0.0935,
+              "excellent": 0.0573,
+              "good": 0.0469,
+              "inaccuracy": 0.0341,
+              "mistake": 0.0383
+            },
+            "model_cpl_by_class": {
+              "best": 36.54,
+              "blunder": 314.72,
+              "excellent": 41.55,
+              "good": 72.2,
+              "inaccuracy": 66.94,
+              "mistake": 71.39
+            },
+            "model_expected_blunder_rate": 0.0935,
+            "model_expected_piece_drop_share": 0.1706,
+            "model_top1_blunder_count": 26,
+            "model_top1_piece_drop_share": 0.0769,
+            "n_positions": 517,
+            "severity_mae_cp": 17.37
+          },
+          "2_4s": {
+            "class_l1_pp": 3.817,
+            "human_blunder_count": 50,
+            "human_class_dist": {
+              "best": 0.7246,
+              "blunder": 0.0782,
+              "excellent": 0.0657,
+              "good": 0.0438,
+              "inaccuracy": 0.0548,
+              "mistake": 0.0329
+            },
+            "human_cpl_by_class": {
+              "best": 40.64,
+              "blunder": 331.08,
+              "excellent": 24.19,
+              "good": 62.57,
+              "inaccuracy": 36.09,
+              "mistake": 74.24
+            },
+            "human_piece_drop_share": 0.24,
+            "mhpd_80_abs_pp": 1.36,
+            "mhpd_80_signed_pp": 1.36,
+            "model_class_dist": {
+              "best": 0.7188,
+              "blunder": 0.0958,
+              "excellent": 0.0578,
+              "good": 0.0424,
+              "inaccuracy": 0.0508,
+              "mistake": 0.0344
+            },
+            "model_cpl_by_class": {
+              "best": 45.91,
+              "blunder": 293.43,
+              "excellent": 49.37,
+              "good": 44.42,
+              "inaccuracy": 53.33,
+              "mistake": 68.44
+            },
+            "model_expected_blunder_rate": 0.0958,
+            "model_expected_piece_drop_share": 0.2017,
+            "model_top1_blunder_count": 29,
+            "model_top1_piece_drop_share": 0.1379,
+            "n_positions": 639,
+            "severity_mae_cp": 18.21
+          },
+          "4_7s": {
+            "class_l1_pp": 3.864,
+            "human_blunder_count": 85,
+            "human_class_dist": {
+              "best": 0.6381,
+              "blunder": 0.1458,
+              "excellent": 0.0549,
+              "good": 0.06,
+              "inaccuracy": 0.048,
+              "mistake": 0.0532
+            },
+            "human_cpl_by_class": {
+              "best": 38.98,
+              "blunder": 297.93,
+              "excellent": 23.66,
+              "good": 73.94,
+              "inaccuracy": 50.89,
+              "mistake": 91.06
+            },
+            "human_piece_drop_share": 0.1882,
+            "mhpd_80_abs_pp": 0.361,
+            "mhpd_80_signed_pp": -0.361,
+            "model_class_dist": {
+              "best": 0.6224,
+              "blunder": 0.1422,
+              "excellent": 0.063,
+              "good": 0.0664,
+              "inaccuracy": 0.0513,
+              "mistake": 0.0547
+            },
+            "model_cpl_by_class": {
+              "best": 43.5,
+              "blunder": 321.21,
+              "excellent": 42.89,
+              "good": 54.85,
+              "inaccuracy": 70.37,
+              "mistake": 89.4
+            },
+            "model_expected_blunder_rate": 0.1422,
+            "model_expected_piece_drop_share": 0.2075,
+            "model_top1_blunder_count": 50,
+            "model_top1_piece_drop_share": 0.16,
+            "n_positions": 583,
+            "severity_mae_cp": 14.55
+          },
+          "gt_7s": {
+            "class_l1_pp": 2.182,
+            "human_blunder_count": 210,
+            "human_class_dist": {
+              "best": 0.6443,
+              "blunder": 0.1436,
+              "excellent": 0.0643,
+              "good": 0.0575,
+              "inaccuracy": 0.0438,
+              "mistake": 0.0465
+            },
+            "human_cpl_by_class": {
+              "best": 50.87,
+              "blunder": 316.12,
+              "excellent": 65.95,
+              "good": 82.35,
+              "inaccuracy": 73.36,
+              "mistake": 102.01
+            },
+            "human_piece_drop_share": 0.2048,
+            "mhpd_80_abs_pp": 0.994,
+            "mhpd_80_signed_pp": -0.994,
+            "model_class_dist": {
+              "best": 0.6428,
+              "blunder": 0.1502,
+              "excellent": 0.0647,
+              "good": 0.049,
+              "inaccuracy": 0.0477,
+              "mistake": 0.0457
+            },
+            "model_cpl_by_class": {
+              "best": 54.66,
+              "blunder": 319.97,
+              "excellent": 73.51,
+              "good": 76.92,
+              "inaccuracy": 63.27,
+              "mistake": 104.88
+            },
+            "model_expected_blunder_rate": 0.1502,
+            "model_expected_piece_drop_share": 0.2262,
+            "model_top1_blunder_count": 148,
+            "model_top1_piece_drop_share": 0.1959,
+            "n_positions": 1462,
+            "severity_mae_cp": 5.6
+          },
+          "unknown": {
+            "n_positions": 0
+          }
+        }
+      }
+    },
+    "ponder_51m_sys2_l128_3l_60k": {
+      "overall": {
+        "class_l1_pp": 1.643,
+        "human_blunder_count": 440,
+        "human_class_dist": {
+          "best": 0.6833,
+          "blunder": 0.1128,
+          "excellent": 0.0644,
+          "good": 0.0528,
+          "inaccuracy": 0.0441,
+          "mistake": 0.0426
+        },
+        "human_cpl_by_class": {
+          "best": 41.61,
+          "blunder": 305.45,
+          "excellent": 44.7,
+          "good": 70.77,
+          "inaccuracy": 62.59,
+          "mistake": 88.46
+        },
+        "human_piece_drop_share": 0.2023,
+        "mhpd_80_abs_pp": 0.195,
+        "mhpd_80_signed_pp": 0.195,
+        "model_class_dist": {
+          "best": 0.6781,
+          "blunder": 0.1172,
+          "excellent": 0.0654,
+          "good": 0.0499,
+          "inaccuracy": 0.046,
+          "mistake": 0.0434
+        },
+        "model_cpl_by_class": {
+          "best": 43.71,
+          "blunder": 309.27,
+          "excellent": 52.34,
+          "good": 63.75,
+          "inaccuracy": 63.82,
+          "mistake": 87.91
+        },
+        "model_expected_blunder_rate": 0.1172,
+        "model_expected_piece_drop_share": 0.2124,
+        "model_top1_blunder_count": 273,
+        "model_top1_piece_drop_share": 0.1648,
+        "n_positions": 3900,
+        "severity_mae_cp": 3.72
+      },
+      "strata": {
+        "clock_band": {
+          "comfortable": {
+            "class_l1_pp": 1.7,
+            "human_blunder_count": 385,
+            "human_class_dist": {
+              "best": 0.6491,
+              "blunder": 0.1216,
+              "excellent": 0.0717,
+              "good": 0.0594,
+              "inaccuracy": 0.0499,
+              "mistake": 0.0483
+            },
+            "human_cpl_by_class": {
+              "best": 39.68,
+              "blunder": 297.92,
+              "excellent": 41.33,
+              "good": 65.25,
+              "inaccuracy": 58.17,
+              "mistake": 88.92
+            },
+            "human_piece_drop_share": 0.2052,
+            "mhpd_80_abs_pp": 0.356,
+            "mhpd_80_signed_pp": 0.356,
+            "model_class_dist": {
+              "best": 0.6434,
+              "blunder": 0.1264,
+              "excellent": 0.0727,
+              "good": 0.0567,
+              "inaccuracy": 0.0526,
+              "mistake": 0.0482
+            },
+            "model_cpl_by_class": {
+              "best": 42.88,
+              "blunder": 294.37,
+              "excellent": 49.98,
+              "good": 57.0,
+              "inaccuracy": 60.82,
+              "mistake": 85.47
+            },
+            "model_expected_blunder_rate": 0.1264,
+            "model_expected_piece_drop_share": 0.2102,
+            "model_top1_blunder_count": 240,
+            "model_top1_piece_drop_share": 0.1625,
+            "n_positions": 3166,
+            "severity_mae_cp": 4.96
+          },
+          "critical": {
+            "class_l1_pp": 7.293,
+            "human_blunder_count": 5,
+            "human_class_dist": {
+              "best": 0.8649,
+              "blunder": 0.0676,
+              "excellent": 0.027,
+              "good": 0.027,
+              "inaccuracy": 0.0135,
+              "mistake": 0.0
+            },
+            "human_cpl_by_class": {
+              "best": 34.19,
+              "blunder": 605.8,
+              "excellent": 34.5,
+              "good": 257.5,
+              "inaccuracy": 10.0
+            },
+            "human_piece_drop_share": 0.0,
+            "mhpd_80_abs_pp": 4.157,
+            "mhpd_80_signed_pp": 4.157,
+            "model_class_dist": {
+              "best": 0.8284,
+              "blunder": 0.0855,
+              "excellent": 0.027,
+              "good": 0.0284,
+              "inaccuracy": 0.018,
+              "mistake": 0.0127
+            },
+            "model_cpl_by_class": {
+              "best": 41.23,
+              "blunder": 603.24,
+              "excellent": 45.21,
+              "good": 207.44,
+              "inaccuracy": 37.83,
+              "mistake": 62.04
+            },
+            "model_expected_blunder_rate": 0.0855,
+            "model_expected_piece_drop_share": 0.2622,
+            "model_top1_blunder_count": 4,
+            "model_top1_piece_drop_share": 0.25,
+            "n_positions": 74,
+            "severity_mae_cp": 19.64
+          },
+          "moderate": {
+            "class_l1_pp": 1.354,
+            "human_blunder_count": 37,
+            "human_class_dist": {
+              "best": 0.8174,
+              "blunder": 0.0804,
+              "excellent": 0.0304,
+              "good": 0.0261,
+              "inaccuracy": 0.0196,
+              "mistake": 0.0261
+            },
+            "human_cpl_by_class": {
+              "best": 50.79,
+              "blunder": 258.86,
+              "excellent": 84.14,
+              "good": 126.0,
+              "inaccuracy": 140.11,
+              "mistake": 87.33
+            },
+            "human_piece_drop_share": 0.1892,
+            "mhpd_80_abs_pp": 1.476,
+            "mhpd_80_signed_pp": -1.476,
+            "model_class_dist": {
+              "best": 0.8185,
+              "blunder": 0.0812,
+              "excellent": 0.0354,
+              "good": 0.021,
+              "inaccuracy": 0.0185,
+              "mistake": 0.0255
+            },
+            "model_cpl_by_class": {
+              "best": 48.89,
+              "blunder": 371.79,
+              "excellent": 66.78,
+              "good": 122.69,
+              "inaccuracy": 116.89,
+              "mistake": 118.46
+            },
+            "model_expected_blunder_rate": 0.0812,
+            "model_expected_piece_drop_share": 0.2183,
+            "model_top1_blunder_count": 22,
+            "model_top1_piece_drop_share": 0.1818,
+            "n_positions": 460,
+            "severity_mae_cp": 31.64
+          },
+          "pressured": {
+            "class_l1_pp": 3.568,
+            "human_blunder_count": 13,
+            "human_class_dist": {
+              "best": 0.85,
+              "blunder": 0.065,
+              "excellent": 0.04,
+              "good": 0.02,
+              "inaccuracy": 0.02,
+              "mistake": 0.005
+            },
+            "human_cpl_by_class": {
+              "best": 47.4,
+              "blunder": 545.77,
+              "excellent": 73.88,
+              "good": 71.25,
+              "inaccuracy": 76.0,
+              "mistake": 33.0
+            },
+            "human_piece_drop_share": 0.2308,
+            "mhpd_80_abs_pp": 0.032,
+            "mhpd_80_signed_pp": 0.032,
+            "model_class_dist": {
+              "best": 0.8479,
+              "blunder": 0.0677,
+              "excellent": 0.0336,
+              "good": 0.0167,
+              "inaccuracy": 0.014,
+              "mistake": 0.0201
+            },
+            "model_cpl_by_class": {
+              "best": 43.09,
+              "blunder": 439.46,
+              "excellent": 100.16,
+              "good": 165.52,
+              "inaccuracy": 93.26,
+              "mistake": 97.32
+            },
+            "model_expected_blunder_rate": 0.0677,
+            "model_expected_piece_drop_share": 0.2396,
+            "model_top1_blunder_count": 7,
+            "model_top1_piece_drop_share": 0.1429,
+            "n_positions": 200,
+            "severity_mae_cp": 52.13
+          }
+        },
+        "elo_band": {
+          "1200_1599": {
+            "class_l1_pp": 1.641,
+            "human_blunder_count": 133,
+            "human_class_dist": {
+              "best": 0.6759,
+              "blunder": 0.1187,
+              "excellent": 0.058,
+              "good": 0.0509,
+              "inaccuracy": 0.0518,
+              "mistake": 0.0446
+            },
+            "human_cpl_by_class": {
+              "best": 41.39,
+              "blunder": 301.8,
+              "excellent": 52.71,
+              "good": 65.56,
+              "inaccuracy": 55.31,
+              "mistake": 85.58
+            },
+            "human_piece_drop_share": 0.203,
+            "mhpd_80_abs_pp": 0.063,
+            "mhpd_80_signed_pp": -0.063,
+            "model_class_dist": {
+              "best": 0.6737,
+              "blunder": 0.1261,
+              "excellent": 0.0568,
+              "good": 0.0511,
+              "inaccuracy": 0.047,
+              "mistake": 0.0453
+            },
+            "model_cpl_by_class": {
+              "best": 42.92,
+              "blunder": 300.59,
+              "excellent": 60.54,
+              "good": 70.27,
+              "inaccuracy": 70.07,
+              "mistake": 85.95
+            },
+            "model_expected_blunder_rate": 0.1261,
+            "model_expected_piece_drop_share": 0.2136,
+            "model_top1_blunder_count": 85,
+            "model_top1_piece_drop_share": 0.1529,
+            "n_positions": 1120,
+            "severity_mae_cp": 5.07
+          },
+          "1600_1999": {
+            "class_l1_pp": 2.281,
+            "human_blunder_count": 106,
+            "human_class_dist": {
+              "best": 0.671,
+              "blunder": 0.1063,
+              "excellent": 0.0682,
+              "good": 0.0612,
+              "inaccuracy": 0.0491,
+              "mistake": 0.0441
+            },
+            "human_cpl_by_class": {
+              "best": 32.2,
+              "blunder": 282.29,
+              "excellent": 48.15,
+              "good": 65.98,
+              "inaccuracy": 63.16,
+              "mistake": 82.07
+            },
+            "human_piece_drop_share": 0.1604,
+            "mhpd_80_abs_pp": 1.163,
+            "mhpd_80_signed_pp": 1.163,
+            "model_class_dist": {
+              "best": 0.6616,
+              "blunder": 0.1072,
+              "excellent": 0.0754,
+              "good": 0.0602,
+              "inaccuracy": 0.0525,
+              "mistake": 0.0431
+            },
+            "model_cpl_by_class": {
+              "best": 37.23,
+              "blunder": 273.54,
+              "excellent": 51.44,
+              "good": 48.41,
+              "inaccuracy": 57.84,
+              "mistake": 79.84
+            },
+            "model_expected_blunder_rate": 0.1072,
+            "model_expected_piece_drop_share": 0.1747,
+            "model_top1_blunder_count": 58,
+            "model_top1_piece_drop_share": 0.1552,
+            "n_positions": 997,
+            "severity_mae_cp": 7.03
+          },
+          "2000_2399": {
+            "class_l1_pp": 5.329,
+            "human_blunder_count": 49,
+            "human_class_dist": {
+              "best": 0.695,
+              "blunder": 0.0849,
+              "excellent": 0.0763,
+              "good": 0.0503,
+              "inaccuracy": 0.0347,
+              "mistake": 0.0589
+            },
+            "human_cpl_by_class": {
+              "best": 34.15,
+              "blunder": 243.96,
+              "excellent": 24.73,
+              "good": 54.0,
+              "inaccuracy": 48.85,
+              "mistake": 66.12
+            },
+            "human_piece_drop_share": 0.1837,
+            "mhpd_80_abs_pp": 1.133,
+            "mhpd_80_signed_pp": 1.133,
+            "model_class_dist": {
+              "best": 0.6804,
+              "blunder": 0.1034,
+              "excellent": 0.0755,
+              "good": 0.0437,
+              "inaccuracy": 0.0428,
+              "mistake": 0.0543
+            },
+            "model_cpl_by_class": {
+              "best": 33.3,
+              "blunder": 236.25,
+              "excellent": 26.61,
+              "good": 58.02,
+              "inaccuracy": 50.31,
+              "mistake": 77.26
+            },
+            "model_expected_blunder_rate": 0.1034,
+            "model_expected_piece_drop_share": 0.1623,
+            "model_top1_blunder_count": 36,
+            "model_top1_piece_drop_share": 0.1389,
+            "n_positions": 577,
+            "severity_mae_cp": 4.51
+          },
+          "2400_plus": {
+            "class_l1_pp": 5.517,
+            "human_blunder_count": 23,
+            "human_class_dist": {
+              "best": 0.6732,
+              "blunder": 0.0895,
+              "excellent": 0.0934,
+              "good": 0.0545,
+              "inaccuracy": 0.0661,
+              "mistake": 0.0233
+            },
+            "human_cpl_by_class": {
+              "best": 44.86,
+              "blunder": 189.52,
+              "excellent": 23.71,
+              "good": 26.36,
+              "inaccuracy": 58.18,
+              "mistake": 50.0
+            },
+            "human_piece_drop_share": 0.087,
+            "mhpd_80_abs_pp": 1.918,
+            "mhpd_80_signed_pp": -1.918,
+            "model_class_dist": {
+              "best": 0.663,
+              "blunder": 0.0797,
+              "excellent": 0.1037,
+              "good": 0.0565,
+              "inaccuracy": 0.0585,
+              "mistake": 0.0386
+            },
+            "model_cpl_by_class": {
+              "best": 38.39,
+              "blunder": 184.31,
+              "excellent": 35.56,
+              "good": 36.52,
+              "inaccuracy": 52.34,
+              "mistake": 66.9
+            },
+            "model_expected_blunder_rate": 0.0797,
+            "model_expected_piece_drop_share": 0.1336,
+            "model_top1_blunder_count": 13,
+            "model_top1_piece_drop_share": 0.1538,
+            "n_positions": 257,
+            "severity_mae_cp": 9.4
+          },
+          "under_1200": {
+            "class_l1_pp": 2.38,
+            "human_blunder_count": 129,
+            "human_class_dist": {
+              "best": 0.7007,
+              "blunder": 0.1359,
+              "excellent": 0.0527,
+              "good": 0.0474,
+              "inaccuracy": 0.0295,
+              "mistake": 0.0337
+            },
+            "human_cpl_by_class": {
+              "best": 54.97,
+              "blunder": 372.28,
+              "excellent": 57.26,
+              "good": 108.49,
+              "inaccuracy": 89.18,
+              "mistake": 132.72
+            },
+            "human_piece_drop_share": 0.2636,
+            "mhpd_80_abs_pp": 0.515,
+            "mhpd_80_signed_pp": -0.515,
+            "model_class_dist": {
+              "best": 0.7033,
+              "blunder": 0.136,
+              "excellent": 0.0488,
+              "good": 0.0394,
+              "inaccuracy": 0.0364,
+              "mistake": 0.0362
+            },
+            "model_cpl_by_class": {
+              "best": 58.48,
+              "blunder": 401.95,
+              "excellent": 76.41,
+              "good": 92.82,
+              "inaccuracy": 77.99,
+              "mistake": 116.69
+            },
+            "model_expected_blunder_rate": 0.136,
+            "model_expected_piece_drop_share": 0.278,
+            "model_top1_blunder_count": 81,
+            "model_top1_piece_drop_share": 0.1975,
+            "n_positions": 949,
+            "severity_mae_cp": 15.87
+          }
+        },
+        "think_band": {
+          "0_1s": {
+            "class_l1_pp": 6.509,
+            "human_blunder_count": 57,
+            "human_class_dist": {
+              "best": 0.7196,
+              "blunder": 0.0815,
+              "excellent": 0.073,
+              "good": 0.0415,
+              "inaccuracy": 0.0443,
+              "mistake": 0.0401
+            },
+            "human_cpl_by_class": {
+              "best": 31.08,
+              "blunder": 286.86,
+              "excellent": 32.98,
+              "good": 63.1,
+              "inaccuracy": 72.94,
+              "mistake": 76.79
+            },
+            "human_piece_drop_share": 0.2281,
+            "mhpd_80_abs_pp": 2.318,
+            "mhpd_80_signed_pp": 2.318,
+            "model_class_dist": {
+              "best": 0.6875,
+              "blunder": 0.0928,
+              "excellent": 0.0823,
+              "good": 0.0485,
+              "inaccuracy": 0.0439,
+              "mistake": 0.045
+            },
+            "model_cpl_by_class": {
+              "best": 30.81,
+              "blunder": 273.26,
+              "excellent": 36.82,
+              "good": 57.83,
+              "inaccuracy": 69.12,
+              "mistake": 74.43
+            },
+            "model_expected_blunder_rate": 0.0928,
+            "model_expected_piece_drop_share": 0.1907,
+            "model_top1_blunder_count": 44,
+            "model_top1_piece_drop_share": 0.0909,
+            "n_positions": 699,
+            "severity_mae_cp": 4.86
+          },
+          "1_2s": {
+            "class_l1_pp": 4.988,
+            "human_blunder_count": 38,
+            "human_class_dist": {
+              "best": 0.7447,
+              "blunder": 0.0735,
+              "excellent": 0.0619,
+              "good": 0.058,
+              "inaccuracy": 0.0271,
+              "mistake": 0.0348
+            },
+            "human_cpl_by_class": {
+              "best": 36.4,
+              "blunder": 257.5,
+              "excellent": 48.94,
+              "good": 49.73,
+              "inaccuracy": 80.14,
+              "mistake": 67.56
+            },
+            "human_piece_drop_share": 0.1316,
+            "mhpd_80_abs_pp": 0.365,
+            "mhpd_80_signed_pp": 0.365,
+            "model_class_dist": {
+              "best": 0.7356,
+              "blunder": 0.0891,
+              "excellent": 0.0574,
+              "good": 0.0467,
+              "inaccuracy": 0.0337,
+              "mistake": 0.0375
+            },
+            "model_cpl_by_class": {
+              "best": 35.4,
+              "blunder": 314.77,
+              "excellent": 39.78,
+              "good": 74.13,
+              "inaccuracy": 65.78,
+              "mistake": 70.66
+            },
+            "model_expected_blunder_rate": 0.0891,
+            "model_expected_piece_drop_share": 0.1749,
+            "model_top1_blunder_count": 21,
+            "model_top1_piece_drop_share": 0.0952,
+            "n_positions": 517,
+            "severity_mae_cp": 18.22
+          },
+          "2_4s": {
+            "class_l1_pp": 2.797,
+            "human_blunder_count": 50,
+            "human_class_dist": {
+              "best": 0.7246,
+              "blunder": 0.0782,
+              "excellent": 0.0657,
+              "good": 0.0438,
+              "inaccuracy": 0.0548,
+              "mistake": 0.0329
+            },
+            "human_cpl_by_class": {
+              "best": 40.64,
+              "blunder": 331.08,
+              "excellent": 24.19,
+              "good": 62.57,
+              "inaccuracy": 36.09,
+              "mistake": 74.24
+            },
+            "human_piece_drop_share": 0.24,
+            "mhpd_80_abs_pp": 1.696,
+            "mhpd_80_signed_pp": 1.696,
+            "model_class_dist": {
+              "best": 0.7241,
+              "blunder": 0.0913,
+              "excellent": 0.058,
+              "good": 0.0418,
+              "inaccuracy": 0.051,
+              "mistake": 0.0338
+            },
+            "model_cpl_by_class": {
+              "best": 45.3,
+              "blunder": 291.35,
+              "excellent": 47.51,
+              "good": 44.73,
+              "inaccuracy": 52.94,
+              "mistake": 68.27
+            },
+            "model_expected_blunder_rate": 0.0913,
+            "model_expected_piece_drop_share": 0.2045,
+            "model_top1_blunder_count": 27,
+            "model_top1_piece_drop_share": 0.1481,
+            "n_positions": 639,
+            "severity_mae_cp": 18.06
+          },
+          "4_7s": {
+            "class_l1_pp": 3.469,
+            "human_blunder_count": 85,
+            "human_class_dist": {
+              "best": 0.6381,
+              "blunder": 0.1458,
+              "excellent": 0.0549,
+              "good": 0.06,
+              "inaccuracy": 0.048,
+              "mistake": 0.0532
+            },
+            "human_cpl_by_class": {
+              "best": 38.98,
+              "blunder": 297.93,
+              "excellent": 23.66,
+              "good": 73.94,
+              "inaccuracy": 50.89,
+              "mistake": 91.06
+            },
+            "human_piece_drop_share": 0.1882,
+            "mhpd_80_abs_pp": 0.11,
+            "mhpd_80_signed_pp": -0.11,
+            "model_class_dist": {
+              "best": 0.6312,
+              "blunder": 0.1353,
+              "excellent": 0.063,
+              "good": 0.0661,
+              "inaccuracy": 0.0503,
+              "mistake": 0.0541
+            },
+            "model_cpl_by_class": {
+              "best": 42.08,
+              "blunder": 323.32,
+              "excellent": 41.58,
+              "good": 54.16,
+              "inaccuracy": 69.75,
+              "mistake": 88.7
+            },
+            "model_expected_blunder_rate": 0.1353,
+            "model_expected_piece_drop_share": 0.2134,
+            "model_top1_blunder_count": 48,
+            "model_top1_piece_drop_share": 0.1458,
+            "n_positions": 583,
+            "severity_mae_cp": 14.57
+          },
+          "gt_7s": {
+            "class_l1_pp": 2.252,
+            "human_blunder_count": 210,
+            "human_class_dist": {
+              "best": 0.6443,
+              "blunder": 0.1436,
+              "excellent": 0.0643,
+              "good": 0.0575,
+              "inaccuracy": 0.0438,
+              "mistake": 0.0465
+            },
+            "human_cpl_by_class": {
+              "best": 50.87,
+              "blunder": 316.12,
+              "excellent": 65.95,
+              "good": 82.35,
+              "inaccuracy": 73.36,
+              "mistake": 102.01
+            },
+            "human_piece_drop_share": 0.2048,
+            "mhpd_80_abs_pp": 1.414,
+            "mhpd_80_signed_pp": -1.414,
+            "model_class_dist": {
+              "best": 0.6518,
+              "blunder": 0.143,
+              "excellent": 0.0645,
+              "good": 0.0487,
+              "inaccuracy": 0.0474,
+              "mistake": 0.0447
+            },
+            "model_cpl_by_class": {
+              "best": 53.38,
+              "blunder": 318.93,
+              "excellent": 71.85,
+              "good": 75.38,
+              "inaccuracy": 63.58,
+              "mistake": 105.63
+            },
+            "model_expected_blunder_rate": 0.143,
+            "model_expected_piece_drop_share": 0.2293,
+            "model_top1_blunder_count": 133,
+            "model_top1_piece_drop_share": 0.2105,
+            "n_positions": 1462,
+            "severity_mae_cp": 5.27
+          },
+          "unknown": {
+            "n_positions": 0
+          }
+        }
+      }
+    }
+  },
+  "n_annotated": 3900,
+  "sf_nodes": 40000
+}

@@ -1,31 +1,34 @@
-# Ponder-1
+# Ponder
 
-**Ponder-1** (short name **Ponder**) is a `<30 MB` client-side human-like chess engine pairing a `24.23M`-parameter clock-conditioned System-1 neural network (**`Ponder-1-24M`**) with a `505 KB` multi-horizon System-2 Stockfish-guided reranker (**`Ponder-Sys2`**) and convex HPD-Preserving Information Projection (**`HpdInfoProjector`**).
+**Ponder** is a `<30 MB` client-side human-like chess engine family (**`Ponder-24M`** and **`Ponder-51M`**) pairing clock-conditioned looped Global-Attention-Block System-1 neural networks with a compact multi-horizon Stockfish-guided System-2 reranker (**`Ponder-Sys2`**) and convex HPD-Preserving Information Projection (**`HpdInfoProjector`**).
 
 Everything in this repository is built clean-room and evaluated strictly out-of-sample on post-cutoff (`> 2026-08`) BOT/TOS-verified human Lichess games.
 
 ## Headline Results (`> 2026-08` Strictly Post-Cutoff)
 
-| model | browser bundle | `cal4k` Top-1 / NLL | `eval35k` Top-1 / NLL | `mHPD-80` | `Class L1` | rapid 10+0 SF19 Elo (flags) | CPU p50 |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| `Allie 2.1` (9.2B MoE) | 18,400 MB | 57.26% / 1.3025 | - | 0.84 pp | 2.79 pp | 1173 (5/12) | - |
-| `Temporal-79M` | 316 MB | 57.54% / 1.3203 | 56.57% / 1.3280 | 1.03 pp | 3.10 pp | 1642 (0/12) | - |
-| `Temporal-23M` | 92 MB | 56.85% / 1.3253 | 56.24% / 1.3370 | 1.03 pp | 2.90 pp | 1474 (0/12) | - |
-| `Maia-3-79M` (raw) | 316 MB | 55.59% / 1.3632 | 55.35% / 1.3726 | 0.34 pp | 2.80 pp | 1532 (0/12) | - |
-| **`Ponder-1-24M` (`INT8` ONNX)** | **23.88 MB** | **56.92% / 1.3410** | **55.85% / 1.3551** (FP32) | **0.18 pp** | 3.01 pp | 1413 (1/12) | **29.9 ms** |
-| **`Ponder-1` (`24M + Sys2 v1 + HPD`)** | **25.57 MB** (w/ SF19 WASM) | **56.72% / 1.3378** (`62.02%` on `2600+`) | - | **0.11 pp (#1)** | **1.05 pp (#1)** | **1749 (0/12)** | **29.9 ms** (Sys1) |
-| **`Ponder-1` (`24M + Sys2 v2 l128_3l`)** | **27.39 MB** (w/ SF19 WASM) | **57.05% / 1.3380** (`62.10%` @ `16k` `2600+`) | - | 0.69 pp | 1.54 pp (raw) | **1696 (0/12)** | **29.9 ms** (Sys1) |
+| model | deployment bundle | `cal4k` Top-1 / NLL | `elite2600` Top-1 / NLL | `eval35k` Top-1 / NLL | `mHPD-80` | `Class L1` | rapid 10+0 SF19 Elo (flags) | CPU p50 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `Allie 2.1` (9.2B MoE) | 18,400 MB | 57.26% / 1.3025 | - | - | 0.84 pp | 2.79 pp | 1173 (5/12) | - |
+| `Temporal-79M` | 316 MB | 57.54% / 1.3203 | 62.20% / 1.1489 | 56.57% / 1.3280 | 1.03 pp | 3.10 pp | 1642 (0/12) | - |
+| `Temporal-23M` | 92 MB | 56.85% / 1.3253 | 61.32% / 1.1670 | 56.24% / 1.3370 | 1.03 pp | 2.90 pp | 1474 (0/12) | - |
+| `Maia-3-79M` (raw) | 316 MB | 55.59% / 1.3632 | 59.51% / 1.2130 | 55.35% / 1.3726 | 0.34 pp | 2.80 pp | 1532 (0/12) | - |
+| **`Ponder-24M` (`INT8` ONNX)** | **23.88 MB** | **56.92% / 1.3410** | 61.63% / 1.1532 (FP32) | 55.85% / 1.3551 (FP32) | **0.18 pp** | 3.01 pp | 1413 (1/12) | **29.9 ms** |
+| **`Ponder-24M + Sys2 v1 + HPD`** | **25.57 MB** (w/ SF19) | 56.72% / 1.3378 | 62.02% / 1.1450 | - | **0.11 pp (#1)** | **1.05 pp (#1)** | **1749 (0/12)** | **29.9 ms** |
+| **`Ponder-51M` (`INT8` Desktop)** | **49.41 MiB** | **57.28% / 1.3282** | **62.57% / 1.1322** (BF16) | **56.35% / 1.3425** (BF16) | **0.23 pp** | 3.04 pp | - | **21.0 ms** |
+| **`Ponder-51M` (`MatMulNBits` W4 Browser)** | **29.77 MiB** (w/ Sys2 + SF19) | **56.72% / 1.3338** | - | - | 0.50 pp | - | 1474 (0/12) | **20.5 ms** |
+| **`Ponder-51M + Sys2 l128_3l`** | **53.30 MiB** (desktop INT8) | **57.10% / 1.3252** (`WDL AUC 0.8403`) | **63.04% / 1.1206 (#1)** | **56.30% / 1.3406** (`think 5.94s`, `F1 0.736`) | **0.20 pp** | **1.64 pp** (`3.7 cp` sev) | **1588 (0/12)** | **21.0 ms** |
 
-- Standalone `Ponder-1-24M` (FP32 `57.03% / 1.3411` `cal4k`, `55.85% / 1.3551` `eval35k`) beats 79M `Maia-3-79M` across every split (`+1.44 pp` Top-1 / `-0.0221` NLL on `cal4k`; `+0.50 pp` / `-0.0175` NLL on `eval35k`), beats `Temporal-23M` on `cal4k` Top-1 (`57.03%` vs `56.85%`), WDL AUC, Brier, think MAE, and `mHPD-80`, and lands within `0.23 pp` of 9.2B `Allie 2.1` at 380x fewer parameters.
-- Full `Ponder-1` (`25.57 MB` total browser bundle with `0.49 MB` `Ponder-Sys2` v1 + `HpdInfoProjector`) sets `#1` human error-shape fidelity (`0.11 pp` `mHPD-80`, `1.05 pp` 6-class L1, `11.43%` model blunder rate vs `11.28%` human, `20.5%` piece-drop share vs `20.2%` human) and `+262` Elo overall (`+336` Elo in `rapid_10_0` to `1749` SF19 Elo with `0` flag losses). Scaling System-2 to `217k` strictly out-of-sample rows (`Ponder-Sys2` v2, all `<30 MB` total) removes the `cal4k` Top-1 dip (`l128_3l`: `57.05% / 1.3380` raw, `57.13%` with speed-balanced HPD, `1696` rapid Elo with `0/12` flags) and pushes `elite2600` to `62.26% / 1.1391` (`m96_3l`, `26.45 MB` total).
-- Browser deployment (`Honkware/ponder-1-24m`) ships packed `INT8` `ponder_1_24m_int8.onnx` (`23.88 MB`) plus `ponder_1_sys2.onnx` (`0.49 MB`) and optional `ponder_1_sys2_v2_*.onnx` upgrades (`1.37-2.98 MB`), running System-1 at `29.94 ms` p50 / `37.01 ms` p95 on CPU with `-0.0001` NLL and `+0.01 pp` Class L1 vs FP32.
+- **`Ponder-51M`** (`50.92M` `looped_gab`, `d=768`, `5` unique blocks x `3` loops = `15` effective layers, trained on `18.1M` pre-cutoff rows with `54.6%` `Allie 2.1 + Temporal-79M` super-ensemble distillation) **beats `Temporal-79M` outright on `elite2600` standalone** (`62.57% / 1.1322` vs `62.20% / 1.1489`), **beats 9.2B `Allie 2.1` on `cal4k` Top-1** (`57.31%` BF16 / `57.28%` INT8 vs `57.26%`) at `180x` fewer parameters, and **beats `Temporal-79M` on `eval35k` Resign F1** (`0.7358` vs `0.734`).
+- Attaching `Ponder-Sys2` v2 (`l128_3l`, trained on `217k` strictly out-of-sample rows) pushes **`Ponder-51M` on `elite2600` to `63.04% / 1.1206`** (`+0.84 pp` and `-0.0283` NLL ahead of `Temporal-79M`), lifts `cal4k` to `1.3252` NLL / `0.8403` WDL AUC / `6.85s` Think MAE (`-0.60s` better than `Temporal-79M`), cuts `eval35k` Think MAE to **`5.94s`** (`-0.42s` better than `Temporal-79M`), and halves SF19 error-shape `Class L1` from `3.04 pp` to **`1.64 pp`** (`3.7 cp` severity MAE, `11.72%` blunder rate vs `11.28%` human).
+- Bare-metal ONNX deployment (`Honkware/ponder-51m`) ships both a **desktop `INT8` bundle** (`49.41 MiB` Sys1, **`21.02 ms` p50 CPU**, zero accuracy loss vs FP32 at `57.28% / 1.3282`) and a **`<= 30 MiB` browser bundle** (`28.01 MiB` fused `com.microsoft::MatMulNBits` mixed W4/INT8 Sys1 + `0.56 MiB` `Sys2 compact` + `1.20 MiB` SF19 WASM = **`29.77 MiB`**, **`20.45 ms` p50 CPU**).
+- **`Ponder-24M`** (`24.23M` `looped_gab`, `Honkware/ponder-1-24m`) remains the ultra-compact `25.57 MB` `INT8` browser bundle (`23.88 MB` Sys1 + `0.49 MB` `Sys2 v1` + `1.20 MB` SF19 WASM), holding `#1` post-HPD error-shape fidelity (`0.11 pp` `mHPD-80`, `1.05 pp` `Class L1`) and `1749` SF19 rapid Elo (`0/12` flags).
 
 ## Detailed Phase Reports
 
 - Phase 1 (Universal Post-Cutoff Benchmark): [`results/phase1/README.md`](results/phase1/README.md)
 - Phase 2 (System-2 Proof of Value, Style Vectors & Coaching API): [`results/phase2/README.md`](results/phase2/README.md)
-- Phase 3 (`Ponder-1-24M` Dual-Teacher Scaling & `Ponder-1` Gate 3 Verification): [`results/phase3/README.md`](results/phase3/README.md)
-- Phase 4 (5-Precision ONNX Quantization, `<30 MB` Browser Bundle & CPU Parity): [`results/phase4/README.md`](results/phase4/README.md)
+- Phase 3 (`Ponder-24M` & `Ponder-51M` Super-Ensemble Scaling and Gate 3 Verification): [`results/phase3/README.md`](results/phase3/README.md)
+- Phase 4 (5-Precision ONNX Quantization, `MatMulNBits` `<30 MiB` Browser Bundle & CPU Parity): [`results/phase4/README.md`](results/phase4/README.md)
 
 ## Repository Layout
 

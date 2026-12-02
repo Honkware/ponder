@@ -1,0 +1,12 @@
+{
+  "soup_weights": {
+    "stage3b_latest.pt": 1.0
+  },
+  "policy_temp_folded": 1.0,
+  "resign_bias_folded": 0.0,
+  "cal_nll_before_fold": 1.3648052215576172,
+  "cal_nll_after_fold": 1.3643845319747925,
+  "cal_top1": 0.5522500276565552,
+  "cal_resign_f1_before": 0.0,
+  "cal_resign_f1_after": 0.0
+}
