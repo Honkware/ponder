@@ -679,6 +679,9 @@ class _ContiguousRingLoader:
                 slot[k] = buf
             self._ring.append(slot)
 
+    def reseed(self, seed: int) -> None:
+        self._gen.manual_seed(int(seed))
+
     def __len__(self) -> int:
         if self._drop_last and self._n >= self._batch_size:
             return self._n // self._batch_size
@@ -1507,6 +1510,12 @@ def train_sys1(cfg: TrainSys1Config) -> dict[str, Any]:
             start_step = int(ckpt.get("step", 0))
             start_epoch = int(ckpt.get("epoch", 0))
             best_val_loss = float(ckpt.get("best_val_loss", float("inf")))
+            if start_step > 0:
+                resume_seed = int(cfg.seed) + start_step * 9973
+                if isinstance(train_loader, _ContiguousRingLoader):
+                    train_loader.reseed(resume_seed)
+                elif getattr(train_loader, "generator", None) is not None:
+                    train_loader.generator.manual_seed(resume_seed)
 
     train_model: nn.Module = model
     loss_kernel: Any = _sys1_loss_tensors
